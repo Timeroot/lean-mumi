@@ -217,12 +217,13 @@ Its restrictions, beyond the general ones below:
   of such an index -- `Tm Γ (.pi A .base)`, a constructor of `Ty` nested in
   another's -- is proved by rewriting its semantics a layer at a time with the
   constructors' semantic rules `_ir_X_c_pubsem`, each checked by the kernel at
-  variables, where it is definitional (`ir_kernel_rfl`).  What is given up is a decoder
-  equation whose right-hand side reads a decoder at such a nested index, as
-  `El Γ (Ty.deep Γ A B C) = El (.ext (.ext Γ A) B) C` does: it transports
-  along the decode of that index, so the kernel does not accept it as
-  definitional and it is skipped; at an index one constructor deep, `E (A.cons
-  x c b d) …`, every equation is kept.
+  variables, where it is definitional (`ir_kernel_rfl`).  A decoder equation whose
+  right-hand side reads a decoder at such a nested index, as
+  `El Γ (Ty.deep Γ A B C) = El (.ext (.ext Γ A) B) C` does, transports along
+  the decode of that index, so it is not definitional; it is proved instead,
+  the index rewritten to the semantics the constructor recorded by the same
+  semantic rules, and holds by `simp`.  At an index one constructor deep,
+  `E (A.cons x c b d) …`, every equation is `rfl`.
 - When Lean declares the graph block -- no carrier in any arity -- `X.rec` is
   a kernel recursor application, which the code generator compiles for a single
   carrier and not for a mutual family; it is then `noncomputable`, and so is

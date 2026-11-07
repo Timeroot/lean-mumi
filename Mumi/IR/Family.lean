@@ -1882,6 +1882,193 @@ private def emitAllRec (b : Block) : CommandElabM Unit := do
     let major := if m.prop then #["_ir_self"] else #["_ir_self.1.1", "_ir_self.1.2", "_ir_self.2"]
     emit ("theorem " ++ elimName b m "recAll" ++ " " ++ ps ++ " " ++ join motives ++ " " ++ join minors ++ " " ++ (← pubArity b k (implicit := true)) ++ " (_ir_self : " ++ typeAt b k idx ++ ") : " ++ app (allMotive k) (idx ++ #["_ir_self"]) ++ " := " ++ app ("@" ++ wfName m ++ ".rec") (gargs ++ pubPairIdx b k idx ++ major ++ pubIdxWf b k idx))
 
+/-! ### A decoder equation through a nested index
+
+At the written universe the decode of a constructor nested inside another does
+not reduce, so a decoder equation whose right-hand side reads a decoder at such
+an index, `El Γ (.deep Γ A B C) = El (.ext (.ext Γ A) B) C`, is not
+definitional: the left side transports the field's semantics to the index the
+constructor recorded -- the semantic rules `_ir_X_c_pubsem` applied all the way
+down -- and the right side to the public one, `_ir_Ctx_sem (.ext (.ext Γ A) B)`.
+The two are equal by those rules, and that is the proof: the right side's
+index is rewritten, one maximal nested semantics `s` at a time, to its normal
+form `s'` by `Eq.rec` along `s = s'`, each transport's proof carried along, and
+what that comes to is the left side by the kernel. -/
+
+open Lean Meta in
+/-- `p` against `e`, matched by shape: the metavariables of `p` assigned. -/
+private partial def matchShape (p e : Expr) : MetaM Bool := do
+  let p ← instantiateMVars p
+  if p.isMVar then
+    p.mvarId!.assign e
+    return true
+  if p == e then return true
+  match p, e with
+  | .app f a, .app g b => return (← matchShape f g) && (← matchShape a b)
+  | .proj n i x, .proj n' i' y => return n == n' && i == i' && (← matchShape x y)
+  | .mdata _ x, _ => matchShape x e
+  | _, .mdata _ y => matchShape p y
+  | .const n us, .const n' us' =>
+    if n != n' || us.length != us'.length then return false
+    for (u, u') in us.zip us' do
+      unless ← isLevelDefEq u u' do return false
+    return true
+  | _, _ => return false
+
+open Lean Meta in
+/-- `t` rewritten by the first semantic rule whose left side it is. -/
+private def rewriteSem (rules : Array Name) (t : Expr) : MetaM (Option Expr) := do
+  let some h := t.getAppFn.constName? | return none
+  for r in rules do
+    let (_, _, ty) ← forallMetaTelescope (← inferType (← mkConstWithFreshMVarLevels r))
+    let some (_, l, rr) := ty.eq? | continue
+    unless l.getAppFn.constName? == some h && l.getAppNumArgs == t.getAppNumArgs do continue
+    if ← matchShape l t then
+      let rr ← instantiateMVars rr
+      unless rr.hasExprMVar || rr.hasLevelMVar do return some rr
+  return none
+
+open Lean Meta in
+/-- Every semantics of a constructor application rewritten by its rule, all the way down. -/
+private def normSems (rules : Array Name) (e : Expr) : MetaM Expr :=
+  transform e (post := fun t => do
+    match ← rewriteSem rules t with
+    | some r => return .visit r
+    | none => return .done t)
+
+open Lean Meta in
+/-- `(_ir_Y_dec ps y.val)._ir_val` of a carrier without indices, folded back into `_ir_Y_sem ps y`. -/
+private def foldSems (folds : Array (Name × Name)) (e : Expr) : MetaM Expr :=
+  transform e (post := fun t => do
+    let inner? : Option Expr := match t with
+      | .proj _ 1 x => some x
+      | _ =>
+        match t.getAppFn with
+        | .const n _ => if n.isStr && n.getString! == "_ir_val" && t.getAppNumArgs ≥ 1 then some t.appArg! else none
+        | _ => none
+    let some x := inner? | return .done t
+    let .const dn us := x.getAppFn | return .done t
+    let some (_, sn) := folds.find? (·.1 == dn) | return .done t
+    let xs := x.getAppArgs
+    if xs.isEmpty then return .done t
+    let v := xs.back!
+    unless v.isAppOfArity ``Subtype.val 3 do return .done t
+    return .done (mkAppN (.const sn us) (xs.pop.push v.appArg!)))
+
+open Lean Meta in
+/-- The maximal closed semantics of a nested constructor application in `t`, in order. -/
+private partial def nestedSems (rules heads : Array Name) (t : Expr) (acc : Array Expr) : MetaM (Array Expr) := do
+  if !t.hasLooseBVars then
+    if let some h := t.getAppFn.constName? then
+      if heads.contains h then
+        if (← normSems rules t) != t then
+          return if acc.contains t then acc else acc.push t
+  match t with
+  | .app f a => nestedSems rules heads a (← nestedSems rules heads f acc)
+  | .lam _ d b _ => nestedSems rules heads b (← nestedSems rules heads d acc)
+  | .forallE _ d b _ => nestedSems rules heads b (← nestedSems rules heads d acc)
+  | .letE _ ty v b _ => nestedSems rules heads b (← nestedSems rules heads v (← nestedSems rules heads ty acc))
+  | .mdata _ x => nestedSems rules heads x acc
+  | .proj _ _ x => nestedSems rules heads x acc
+  | _ => return acc
+
+open Lean Meta in
+/-- `t` with `s` put `y`, and each transport to an index mentioning `s` carried
+along `e : s = y`. -/
+private partial def swapSem (trs : Array Name) (s y e : Expr) (t : Expr) : MetaM Expr := do
+  if t == s then return y
+  if (t.find? (· == s)).isNone then return t
+  let go := swapSem trs s y e
+  match t with
+  | .app .. =>
+    let fn := t.getAppFn
+    let args := t.getAppArgs
+    if let some n := fn.constName? then
+      if trs.contains n && args.size ≥ 4 then
+        let k := args.size
+        let i := args[k-4]!
+        let j := args[k-3]!
+        let h := args[k-2]!
+        let v := args[k-1]!
+        if (j.find? (· == s)).isSome && !j.hasLooseBVars && (i.find? (· == s)).isNone then
+          let I ← inferType j
+          let lI ← getLevel I
+          let S ← inferType s
+          let lS ← getLevel S
+          let f ← withLocalDeclD `z S fun z => mkLambdaFVars #[z] (j.replace fun u => if u == s then some z else none)
+          let j' := j.replace fun u => if u == s then some y else none
+          let cg := mkAppN (.const ``congrArg [lS, lI]) #[S, I, s, y, f, e]
+          let h' := mkAppN (.const ``Eq.trans [lI]) #[I, i, j, j', h, cg]
+          let ps ← (args.extract 0 (k-4)).mapM go
+          return mkAppN fn (ps ++ #[i, j', h', ← go v])
+    return mkAppN (← go fn) (← args.mapM go)
+  | .lam n d b bi => return .lam n (← go d) (← go b) bi
+  | .forallE n d b bi => return .forallE n (← go d) (← go b) bi
+  | .letE n ty v b nd => return .letE n (← go ty) (← go v) (← go b) nd
+  | .mdata m x => return .mdata m (← go x)
+  | .proj n i x => return .proj n i (← go x)
+  | _ => return t
+
+open Lean Meta Elab in
+/-- A proof of the equation `ty` through its nested indices, as above. -/
+private def proveThroughNested (rules unfold trs : Array Name) (folds : Array (Name × Name))
+    (script : TSyntax ``Lean.Parser.Tactic.tacticSeq) (ty : Expr) : TermElabM Expr :=
+  forallTelescope ty fun xs body => do
+    let some (α, lhs, rhs) := body.eq? | throwError "not an equation"
+    let lα ← getLevel α
+    let rhs0 ← foldSems folds (← deltaExpand rhs (unfold.contains ·))
+    let heads ← rules.filterMapM fun r => do
+      let (_, _, ty) ← forallMetaTelescope (← inferType (← mkConstWithFreshMVarLevels r))
+      return ty.eq?.bind fun (_, l, _) => l.getAppFn.constName?
+    let ss ← nestedSems rules heads rhs0 #[]
+    if ss.isEmpty then throwError "no nested index to rewrite"
+    let mut cur := rhs0
+    let mut chain : Option Expr := none
+    for s in ss do
+      let s' ← normSems rules s
+      let S ← inferType s
+      let lS ← getLevel S
+      let e ← Lean.Elab.MultiuniverseInductive.proveBy (← mkEq s s') script
+      let cur0 := cur
+      let motive ← withLocalDeclD `y S fun y => do
+        withLocalDeclD `e (← mkEq s y) fun ev => do
+          let body ← swapSem trs s y ev cur0
+          mkLambdaFVars #[y, ev] (mkApp3 (.const ``Eq [lα]) α cur0 body)
+      let next ← swapSem trs s s' e cur
+      let step := mkAppN (.const ``Eq.rec [.zero, lS]) #[S, s, motive, mkApp2 (.const ``Eq.refl [lα]) α cur, s', e]
+      chain := some <| match chain with
+        | none => step
+        | some c => mkAppN (.const ``Eq.trans [lα]) #[α, rhs0, cur, next, c, step]
+      cur := next
+    let some c := chain | throwError "no nested index to rewrite"
+    let back := mkApp4 (.const ``Eq.symm [lα]) α rhs0 cur c
+    mkLambdaFVars xs (mkAppN (.const ``Eq.trans [lα]) #[α, lhs, cur, rhs, mkApp2 (.const ``Eq.refl [lα]) α lhs, back])
+
+/-- What `proveThroughNested` reads of a block: the semantic rules, the
+decoders and semantics to unfold, the transports, the semantics to fold. -/
+private def nestedNames (b : Block) : CommandElabM (Array Name × Array Name × Array Name × Array (Name × Name)) := do
+  let ns ← getCurrNamespace
+  let env ← getEnv
+  let full (s : String) : Name := ns ++ s.toName
+  let mut rules := #[]
+  let mut unfold := #[]
+  let mut trs := #[]
+  let mut folds := #[]
+  for k in [:b.members.size] do
+    let m := b.members[k]!
+    if m.prop then continue
+    for c in m.ctors do
+      let r := full (aux m.name ("_" ++ c.name.toString ++ "_pubsem"))
+      if env.contains r then rules := rules.push r
+    if indexed b k then
+      unfold := unfold.push (full (pubSemName m))
+      trs := trs.push (full (trName m))
+    else
+      folds := folds.push (full (decName m), full (pubSemName m))
+  for d in b.decoders do
+    unfold := unfold.push (full d.name.toString)
+  return (rules, unfold, trs, folds)
+
 /-- An equation that is `rfl` where the encoding reduces.  One universe up it
 is stated as a theorem and elaborated as any other.  At the universe the block
 is written at, Meta's unifier is handed only the statement: the proof `Eq.refl`
@@ -1895,7 +2082,7 @@ depth; the kernel's definitional check is cached on the shared graph and takes
 milliseconds.  An equation the kernel rejects -- a constructor whose conclusion
 nests a constructor inside another -- is skipped and reported, rather than
 failing the block. -/
-private def emitEquation (b : Block) (name binders stmt : String) : CommandElabM Unit := do
+private def emitEquation (b : Block) (name binders stmt : String) (nested := false) : CommandElabM Unit := do
   unless b.lower do
     return ← emit ("@[simp] theorem " ++ name ++ " " ++ binders ++ " : " ++ stmt ++ " := rfl")
   let text ← pinUniverses (if binders.trim.isEmpty then stmt else "∀ " ++ binders ++ ", " ++ stmt)
@@ -1924,6 +2111,30 @@ private def emitEquation (b : Block) (name binders stmt : String) : CommandElabM
     emit ("attribute [simp] " ++ declName.toString)
   catch e =>
     set saved
+    -- a decoder read at a nested index: proved through the semantic rules
+    if nested then
+      let (rules, unfold, trs, folds) ← nestedNames b
+      let script := "repeat' (first | with_reducible rfl | with_reducible exact HEq.rfl | simp only [-eq_self, " ++
+        String.intercalate ", " (rules.toList.map toString) ++ "] | congr 1)"
+      try
+        let .ok tac := Parser.runParserCategory (← getEnv) `tactic script | throwError "bad script"
+        liftTermElabM do
+          let ty ← Term.elabType stx
+          Term.synthesizeSyntheticMVarsNoPostponing
+          let ty ← instantiateMVars ty
+          let seq : TSyntax ``Lean.Parser.Tactic.tacticSeq ← `(Lean.Parser.Tactic.tacticSeq| $(⟨tac⟩):tactic)
+          let val ← proveThroughNested rules unfold trs folds seq ty
+          let lps ← match sortDeclLevelParams levelNames [] (collectLevelParams {} ty).params with
+            | .ok lps => pure lps
+            | .error e => throwError e
+          addDecl (.thmDecl { name := declName, levelParams := lps, type := ty, value := val })
+        emit ("attribute [simp] " ++ declName.toString)
+        trace[Mumi.ir] "through the semantic rules: {name}"
+        return
+      catch e' =>
+        set saved
+        trace[Mumi.ir] "not definitional here, nor through the semantic rules, skipped:\n{name} : {text}\n{e.toMessageData}\n{e'.toMessageData}"
+        return
     trace[Mumi.ir] "not definitional here, skipped:\n{name} : {text}\n{e.toMessageData}"
 
 private def emitEquations (b : Block) : CommandElabM Unit := do
@@ -1933,7 +2144,7 @@ private def emitEquations (b : Block) : CommandElabM Unit := do
     for ci in [:b.members[d.target]!.ctors.size] do
       let c := b.members[d.target]!.ctors[ci]!
       let result ← c.pubResult.mapM text
-      emitEquation b (d.name.toString ++ "_" ++ c.name.toString) (ps ++ " " ++ (← fieldsDecl c)) (withParams b ("@" ++ d.name.toString) (result ++ #[ctorApp b d.target ci (fieldNames c)]) ++ " = " ++ par (← text d.clauses[ci]!))
+      emitEquation b (d.name.toString ++ "_" ++ c.name.toString) (ps ++ " " ++ (← fieldsDecl c)) (withParams b ("@" ++ d.name.toString) (result ++ #[ctorApp b d.target ci (fieldNames c)]) ++ " = " ++ par (← text d.clauses[ci]!)) (nested := true)
   for i in dataMembers b do
     let scope := scope b i
     let common := ps ++ " " ++ (← motiveDecls b scope) ++ " " ++ (← minorDecls b true scope)

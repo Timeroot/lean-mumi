@@ -6,7 +6,7 @@ import MumiTests.Spec.Harness
 The `Family` path of the IR frontend: carriers indexed by other carriers and by
 decoder values, decoders over indexed carriers, and the equations each of them
 comes with.  Everything here stays at the universe it was written at, on the reflection
-axiom, and every equation is still `rfl` but two at nested indices; what is
+axiom, and every equation is still `rfl` but two at nested indices, which hold by `simp`; what is
 given up is closed normalisation, so the closed checks of the upper file are
 not repeated.  `mumi_spec` checks each block's declarations and rules; what
 follows a block is what that leaves out.
@@ -292,11 +292,11 @@ and every equation is still definitional. -/
 
 namespace NestedL
 
--- What is given up: a decoder equation whose right-hand side reads a decoder
--- at a nested index transports along the decode of that index, which does not
--- reduce here, so `El_deep` and `El_shift` are not definitional and are not
--- stated; the iota rules are.
-mumi_spec (unproven := [El_deep, El_shift])
+-- A decoder equation whose right-hand side reads a decoder at a nested index
+-- transports along the decode of that index, which does not reduce here, so
+-- `El_deep` and `El_shift` are not definitional: they are proved through the
+-- constructors' semantic rules, and hold by `simp`.  The iota rules are `rfl`.
+mumi_spec (simp := [El_deep, El_shift])
 mutual
 inductive Ctx : Type where
   | nil : Ctx
@@ -334,5 +334,14 @@ def size : Ctx → Nat :=
 
 example (Γ : Ctx) (A : Ty Γ) : True := by induction A <;> trivial
 example (Γ : Ctx) (A : Ty Γ) : True := by cases A <;> trivial
+
+/-- The decoder unfolds at a nested index by its equation. -/
+example (Γ : Ctx) (A : Ty Γ) (B : Ty (.ext Γ A)) (f : Nat → Ty (.ext (.ext Γ A) B)) :
+    El _ (.deep Γ A B (.shift Γ A B f)) = ((n : Nat) → El (.ext (.ext Γ A) B) (f n)) := by
+  simp only [El_deep, El_shift]
+
+/-- info: 'NestedL.El_deep' depends on axioms: [IR.mahlo] -/
+#guard_msgs in
+#print axioms El_deep
 
 end NestedL

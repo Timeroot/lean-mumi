@@ -271,4 +271,54 @@ def El : (Γ : Ctx) → Ty Γ → Type
   | _, .many Γ f g => (n : Nat) → El (.ext Γ (f n)) (g n)
 end
 
+-- a conclusion index with a constructor nested inside another is one the
+-- erasure underneath cannot delete either (at the written universe it goes
+-- through: `NestedL` in `IRFamilyLower`)
+reject_ir "which the erasure has to delete" in
+mutual
+inductive Ctx : Type where
+  | nil : Ctx
+  | ext (Γ : Ctx) (A : Ty Γ) : Ctx
+inductive Ty : (Γ : Ctx) → Type where
+  | U (Γ : Ctx) : Ty Γ
+  | deep (Γ : Ctx) (A : Ty Γ) (B : Ty (.ext Γ A)) (C : Ty (.ext (.ext Γ A) B)) : Ty Γ
+  | shift (Γ : Ctx) (A : Ty Γ) (B : Ty (.ext Γ A)) (f : (n : Nat) → Ty (.ext (.ext Γ A) B)) :
+      Ty (.ext (.ext Γ A) B)
+def El : (Γ : Ctx) → Ty Γ → Type
+  | _, .U Γ => Nat
+  | _, .deep Γ A B C => El (.ext (.ext Γ A) B) C
+  | _, .shift Γ A B f => (n : Nat) → El (.ext (.ext Γ A) B) (f n)
+def depth : Ctx → Nat
+  | .nil => 0
+  | .ext Γ A => depth Γ + 1
+end
+
 end Rejected
+
+/-! ## A field at an index two constructors deep
+
+The upper half of `NestedL` in `IRFamilyLower`: one universe up the decode of a
+nested index reduces, and `El_deep` is `rfl`. -/
+
+namespace NestedU
+
+mumi_spec
+mutual
+inductive Ctx : Type where
+  | nil : Ctx
+  | ext (Γ : Ctx) (A : Ty Γ) : Ctx
+inductive Ty : (Γ : Ctx) → Type where
+  | U (Γ : Ctx) : Ty Γ
+  | deep (Γ : Ctx) (A : Ty Γ) (B : Ty (.ext Γ A)) (C : Ty (.ext (.ext Γ A) B)) : Ty Γ
+def El : (Γ : Ctx) → Ty Γ → Type
+  | _, .U Γ => Nat
+  | _, .deep Γ A B C => El (.ext (.ext Γ A) B) C
+def depth : Ctx → Nat
+  | .nil => 0
+  | .ext Γ A => depth Γ + 1
+end
+
+example (Γ : Ctx) (A : Ty Γ) (B : Ty (.ext Γ A)) (C : Ty (.ext (.ext Γ A) B)) :
+    El Γ (.deep Γ A B C) = El (.ext (.ext Γ A) B) C := rfl
+
+end NestedU
