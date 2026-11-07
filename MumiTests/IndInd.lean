@@ -6649,3 +6649,39 @@ example (Γ : Ctx) (h : Ok Γ) : True := by
   | snoc Δ h => trivial
 
 end StdNamesProp
+
+/-! ## Members at different sorts of motive
+
+Structural recursion runs a mutual group through one `brecOn`, at one universe.
+`T`'s auxiliary recursion binds its deleted index `Γ : C s`, in `Type 1`, so its
+motive is at `imax 2 u` where `C`'s is at `u`; the recursions are padded with
+`PUnit` arguments to one sort.  The indices are computed out of a structure's
+projection and a literal, `⟨s.o + 1⟩`, which the erasure can say. -/
+
+namespace PadSorts
+
+structure CS : Type where
+  o : Nat
+structure TS (s : CS) : Type 1 where
+  o : Type
+
+mumi_spec
+mutual
+inductive C : CS → Type 1 where
+  | nil : C ⟨0⟩
+  | ext (s : CS) (Γ : C s) (sA : TS s) (A : T s Γ sA) : C ⟨s.o + 1⟩
+inductive T : (s : CS) → C s → TS s → Type 1 where
+  | U (s : CS) (Γ : C s) : T s Γ ⟨Nat⟩
+  | shift (s : CS) (Γ : C s) (sA : TS s) (A : T s Γ sA) (sB : TS ⟨s.o + 1⟩)
+      (B : T ⟨s.o + 1⟩ (.ext s Γ sA A) sB) :
+      T ⟨s.o + 1 + 1⟩ (.ext ⟨s.o + 1⟩ (.ext s Γ sA A) sB B) ⟨Nat⟩
+end
+
+/-- How many `ext`s, by the recursor. -/
+def len {s : CS} (Γ : C s) : Nat :=
+  C.rec (motive_1 := fun _ _ => Nat) (motive_2 := fun _ _ _ _ => Nat)
+    0 (fun _ _ _ _ ih _ => ih + 1) (fun _ _ _ => 0) (fun _ _ _ _ _ _ _ _ _ => 0) Γ
+
+example : len (.ext _ (.ext _ .nil ⟨Nat⟩ (.U _ .nil)) ⟨Nat⟩ (.U _ _)) = 2 := rfl
+
+end PadSorts

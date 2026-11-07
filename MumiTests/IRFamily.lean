@@ -271,17 +271,27 @@ def El : (Γ : Ctx) → Ty Γ → Type
   | _, .many Γ f g => (n : Nat) → El (.ext Γ (f n)) (g n)
 end
 
--- a conclusion index with a constructor nested inside another is one the
--- erasure underneath cannot delete either (at the written universe it goes
--- through: `NestedL` in `IRFamilyLower`)
-reject_ir "which the erasure has to delete" in
+end Rejected
+
+/-! ## Constructors nested inside constructors in index terms
+
+The upper half of `NestedL` in `IRFamilyLower`: one universe up the decode of a
+nested index reduces, and every decoder equation is `rfl`.  The carriers sit in
+`Type 1` here, the semantics holding a `Type`, and a conclusion two
+constructors deep is an index the erasure underneath computes rather than takes. -/
+
+namespace NestedU
+
+mumi_spec
 mutual
 inductive Ctx : Type where
   | nil : Ctx
   | ext (Γ : Ctx) (A : Ty Γ) : Ctx
 inductive Ty : (Γ : Ctx) → Type where
   | U (Γ : Ctx) : Ty Γ
+  -- a field at an index three deep
   | deep (Γ : Ctx) (A : Ty Γ) (B : Ty (.ext Γ A)) (C : Ty (.ext (.ext Γ A) B)) : Ty Γ
+  -- a conclusion three deep, and a function field whose index nests under its binder
   | shift (Γ : Ctx) (A : Ty Γ) (B : Ty (.ext Γ A)) (f : (n : Nat) → Ty (.ext (.ext Γ A) B)) :
       Ty (.ext (.ext Γ A) B)
 def El : (Γ : Ctx) → Ty Γ → Type
@@ -293,32 +303,11 @@ def depth : Ctx → Nat
   | .ext Γ A => depth Γ + 1
 end
 
-end Rejected
+example (Γ : Ctx) (A : Ty Γ) (B : Ty (.ext Γ A)) (f : Nat → Ty (.ext (.ext Γ A) B)) :
+    El _ (.deep Γ A B (.shift Γ A B f)) = ((n : Nat) → El (.ext (.ext Γ A) B) (f n)) := rfl
 
-/-! ## A field at an index two constructors deep
-
-The upper half of `NestedL` in `IRFamilyLower`: one universe up the decode of a
-nested index reduces, and `El_deep` is `rfl`. -/
-
-namespace NestedU
-
-mumi_spec
-mutual
-inductive Ctx : Type where
-  | nil : Ctx
-  | ext (Γ : Ctx) (A : Ty Γ) : Ctx
-inductive Ty : (Γ : Ctx) → Type where
-  | U (Γ : Ctx) : Ty Γ
-  | deep (Γ : Ctx) (A : Ty Γ) (B : Ty (.ext Γ A)) (C : Ty (.ext (.ext Γ A) B)) : Ty Γ
-def El : (Γ : Ctx) → Ty Γ → Type
-  | _, .U Γ => Nat
-  | _, .deep Γ A B C => El (.ext (.ext Γ A) B) C
-def depth : Ctx → Nat
-  | .nil => 0
-  | .ext Γ A => depth Γ + 1
-end
-
-example (Γ : Ctx) (A : Ty Γ) (B : Ty (.ext Γ A)) (C : Ty (.ext (.ext Γ A) B)) :
-    El Γ (.deep Γ A B C) = El (.ext (.ext Γ A) B) C := rfl
+/-- info: 3 -/
+#guard_msgs in
+#eval depth (.ext (.ext (.ext .nil (.U .nil)) (.U _)) (.shift .nil (.U .nil) (.U _) fun _ => .U _))
 
 end NestedU

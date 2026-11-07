@@ -207,9 +207,9 @@ Its restrictions, beyond the general ones below:
   field applied to a binder, `Ty (.ext Γ (f n))`, is not deleted by the
   erasure underneath and is rejected by it; at the written universe nothing is
   erased and it goes through.  A constructor nested inside another in an
-  index term, `E (A.cons (A.cons …) …) …`, goes through at the written
-  universe as well, although the decode of a nested node does not reduce
-  there: the lower view names each nested application by a hidden raw field
+  index term, `E (A.cons (A.cons …) …) …`, goes through in both modes.  One
+  universe up its decode reduces and every equation is `rfl`.  At the written
+  universe the decode of a nested node does not reduce: the lower view names each nested application by a hidden raw field
   the public constructor supplies -- one that is an argument of another
   application is substituted for in the certificate, one that is a conclusion
   index is bound and pinned by an equation -- and the recursors, `casesOn` and

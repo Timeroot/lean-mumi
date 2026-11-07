@@ -1887,6 +1887,13 @@ partial def statableIdx (b : Block) (c : CtorSpec) (kinds : Array FieldKind) (xs
           let ty := (← inferType ys[z]!).headBeta
           unless b.mentionsProp ty && (← isProp ty) do
             statableIdx b c kinds xs top args[z]!
+  -- what mentions nothing of the block says itself: a literal, a sort, a
+  -- projection out of something statable (`s._ir_out1 + 1`, an IR semantics)
+  | .lit _ | .sort _ => pure ()
+  | .proj _ _ x => do
+    statableIdx b c kinds xs top x
+    e.getAppArgs.forM (statableIdx b c kinds xs top)
+  | .mdata _ x => statableIdx b c kinds xs top (mkAppN x e.getAppArgs)
   | _ => bad m!"it is not built out of the constructor's fields and the block's constructors"
 
 /-- `reachableIh` at every deleted index every data constructor recurses under
@@ -5123,12 +5130,117 @@ def addRecGroups (docCtx : LocalContext × LocalInstances)
       done := done.set! i true
     left := left - picked.size
 
+/--
+The sorts of the arguments of an auxiliary recursor that structural recursion
+moves into the `brecOn` motive: those after the leading `nFixed`, other than the
+major premise (the one before the well-formedness) and its indices. -/
+private def motiveSorts (nFixed : Nat) (type : Expr) : MetaM (Array Level) :=
+  forallTelescope type fun xs _ => do
+    if xs.size < nFixed + 2 then return #[]
+    let t0 := xs[xs.size - 2]!
+    let idx := (← inferType t0).getAppArgs.filter (·.isFVar)
+    let others := (xs.extract nFixed xs.size).filter fun x => x != t0 && !idx.contains x
+    others.mapM fun x => do getLevel (← inferType x)
+
+/-- Every full application of `names[i]` in `e` put `call i`, inside out. -/
+private partial def redirectCalls (names : Array Name) (arity : Array Nat)
+    (call : Nat → Name → List Level → Array Expr → Expr) (e : Expr) : Expr :=
+  let go := redirectCalls names arity call
+  match e with
+  | .app .. =>
+    let f := e.getAppFn
+    let args := e.getAppArgs.map go
+    match f with
+    | .const n us =>
+      match names.findIdx? (· == n) with
+      | some i =>
+        if args.size ≥ arity[i]! then
+          mkAppN (call i n us (args.extract 0 arity[i]!)) (args.extract arity[i]! args.size)
+        else mkAppN f args
+      | none => mkAppN f args
+    | _ => mkAppN (go f) args
+  | .lam n d b bi => .lam n (go d) (go b) bi
+  | .forallE n d b bi => .forallE n (go d) (go b) bi
+  | .letE n ty v b nd => .letE n (go ty) (go v) (go b) nd
+  | .mdata m x => .mdata m (go x)
+  | .proj s i x => .proj s i (go x)
+  | _ => e
+
+/--
+The auxiliary recursors of a mutual group padded to one universe.  Structural
+recursion runs the whole group through one `brecOn`, at the universe of the
+first function's motive, and a motive is the recursor's conclusion over the
+arguments the recursion does not fix: a member indexed by another one in
+`Type 1` binds that index there, at `imax 2 u`, where one with no such index is
+at `u`.  Each recursor gets an argument of `PUnit` at every sort the others
+bind and it does not, so that every motive is over the same sorts, and the
+recursive calls pass `PUnit.unit`; the recursors under their own names are
+these applied to it. -/
+private def addPaddedRecAuxs (docCtx : LocalContext × LocalInstances) (levelParams : List Name)
+    (auxs : Array (Name × Expr × Expr)) : TermElabM Unit := do
+  -- what every recursor of the group fixes: its leading arguments, the same in all
+  let tys ← auxs.mapM fun (_, ty, _) => forallTelescope ty fun xs _ => xs.mapM fun x => inferType x
+  let mut nFixed := 0
+  while tys.all (nFixed < ·.size) && tys.all (·[nFixed]! == tys[0]![nFixed]!) do
+    nFixed := nFixed + 1
+  let sorts ← auxs.mapM fun (_, ty, _) => motiveSorts nFixed ty
+  -- every motive over the same sorts in the same order: the ones of the
+  -- recursors before this one ahead of its own arguments, of those after behind
+  let before (i : Nat) : Array Level := (sorts.extract 0 i).foldl (· ++ ·) #[]
+  let after (i : Nat) : Array Level := (sorts.extract (i + 1) sorts.size).foldl (· ++ ·) #[]
+  let padded (n : Name) : Name := Name.mkStr n "_padded"
+  let arity ← auxs.mapM fun (_, ty, _) => forallTelescope ty fun xs _ => pure xs.size
+  let unitsOf (ls : Array Level) : Array Expr := ls.map fun l => .const ``PUnit.unit [l]
+  let around (i : Nat) (args : Array Expr) : Array Expr :=
+    args.extract 0 nFixed ++ unitsOf (before i) ++ args.extract nFixed args.size ++ unitsOf (after i)
+  let redirect := redirectCalls (auxs.map (·.1)) arity
+    (fun i n us args => mkAppN (.const (padded n) us) (around i args))
+  let padDecls (ls : Array Level) : Array (Name × (Array Expr → TermElabM Expr)) :=
+    ls.map fun l => (`_pad, fun _ => pure (Expr.const ``PUnit [l]))
+  let mut defs : Array PreDefinition := #[]
+  for i in *...auxs.size do
+    let (n, ty, val) := auxs[i]!
+    let pTy ← forallTelescope ty fun xs concl =>
+      withLocalDeclsD (padDecls (before i)) fun zs =>
+        withLocalDeclsD (padDecls (after i)) fun zs' =>
+          mkForallFVars (xs.extract 0 nFixed ++ zs ++ xs.extract nFixed xs.size ++ zs') concl
+    let pVal ← lambdaBoundedTelescope val arity[i]! fun xs body =>
+      withLocalDeclsD (padDecls (before i)) fun zs =>
+        withLocalDeclsD (padDecls (after i)) fun zs' =>
+          do
+            let rb := redirect body
+            if let some bad := rb.find? (fun u => match u.getAppFn with
+                | .const c _ => auxs.any (·.1 == c) | _ => false) then
+              throwError "an auxiliary recursion called short of its arguments:{indentExpr bad}"
+            mkLambdaFVars (xs.extract 0 nFixed ++ zs ++ xs.extract nFixed xs.size ++ zs') rb
+    let pd : PreDefinition :=
+      { ref := .missing, kind := .def, levelParams, modifiers := {}, declName := padded n
+        binders := .missing, type := pTy, value := pVal, termination := TerminationHints.none }
+    defs := defs.push pd
+  addRecGroups docCtx defs
+  for i in *...auxs.size do
+    let (n, ty, _) := auxs[i]!
+    let us := levelParams.map Level.param
+    let val ← forallTelescope ty fun xs _ =>
+      mkLambdaFVars xs (mkAppN (.const (padded n) us) (around i xs))
+    addDef n levelParams ty val
+
 /-- The auxiliary recursors over the pre-types, added as one group. -/
 def addRecAuxs (docCtx : LocalContext × LocalInstances) (levelParams : List Name)
-    (auxs : Array (Name × Expr × Expr)) : TermElabM Unit :=
-  addRecGroups docCtx <| auxs.map fun (declName, type, value) =>
+    (auxs : Array (Name × Expr × Expr)) : TermElabM Unit := do
+  let plain := addRecGroups docCtx <| auxs.map fun (declName, type, value) =>
     { ref := .missing, kind := .def, levelParams, modifiers := {}, declName,
       binders := .missing, type, value, termination := TerminationHints.none }
+  if auxs.size < 2 then return ← plain
+  let saved ← saveState
+  try plain
+  catch e =>
+    saved.restore
+    try addPaddedRecAuxs docCtx levelParams auxs
+    catch e2 =>
+      saved.restore
+      trace[Mumi.indind] "padded to one universe, still not: {e2.toMessageData}"
+      throw e
 
 /--
 Check that no `Prop` constructor pins a field of the data constructor it is

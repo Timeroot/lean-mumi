@@ -1106,7 +1106,9 @@ another's: neither a variable nor a constructor applied, nor a numeral or `n + 1
 private partial def isComputedIndex (fields : Array Expr) (a : Expr) : MetaM Bool := do
   let a := a.consumeMData
   if a.isFVar || a.isLit then return false
-  if (← isOffset? a).isSome then return false
+  -- `n + 1` is solved through `n`, and only as far as `n` is: `s.o + 1` is not
+  if let some (base, _) ← isOffset? a then
+    return ← if base == a then pure false else isComputedIndex fields base
   let .const c _ := a.getAppFn | return true
   if a.isAppOf ``OfNat.ofNat then return false
   let env ← getEnv
