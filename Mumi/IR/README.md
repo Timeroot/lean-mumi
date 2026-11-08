@@ -377,12 +377,17 @@ Current restrictions are explicit:
   constructor without a nested field; at one with, `U.rec_tuple` is a theorem,
   since a value stores the copy and `toOrig (ofOrig fs) = fs` is not
   definitional; at a closed `fs` it is `rfl` again. The block's own eliminators,
-  over the copies, are `X._nested_rec` and so on. Not yet: a nested occurrence
-  under binders (`(f : Nat → List U)`), in an indexed family (`Vector U n`),
-  with arguments naming a field or an index (`List (U n)` where `n` varies), a
-  carrier indexed by a nested application (`Good : List U → Prop`), and
-  `induction` (as for Lean's own nested inductives, `induction … using U.rec`
-  with every motive); each of these is refused with a message saying so.
+  over the copies, are `X._nested_rec` and so on. A nesting whose arguments
+  name a field or an index (`List (U n)` where `n` varies, `List (Fin k × U)`
+  in a constructor with a field `k`) has its copy indexed by them, and its
+  motive takes them first, `motive_2 : (n : Nat) → List (U n) → Sort _`, as in
+  `Mumi.IndInd`; one copy serves however the block names them. A proposition
+  indexed by a nested application (`Good : List U → Prop`) is the member over
+  the copy at `ofOrig`. Not yet: a nested occurrence under binders
+  (`(f : Nat → List U)`), in an indexed family (`Vector U n`), a data carrier
+  indexed by a nested application (`B : List U → Type`), and `induction` (as
+  for Lean's own nested inductives, `induction … using U.rec` with every
+  motive); each of these is refused with a message saying so.
 - Shared parameters must be typed and repeated identically on all
   declarations, bound as the author wishes: explicit, implicit
   (`inductive U {α : Type}`, which a carrier is then written without inside

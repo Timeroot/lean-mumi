@@ -167,20 +167,92 @@ example (u : U Nat 0) : El Nat 3 (.many [u]) = (El Nat 0 u × Unit) := rfl
 
 end NonUniformMixed
 
--- nesting at an index that varies would need a copy indexed by it
-/--
-error: IR prototype does not yet take a nested occurrence whose arguments name a field or an index, as `n` here (a parameter that varies is an index)
--/
-#guard_msgs in
-set_option mumi.mahlo false in
+/-! ## Nesting at what varies
+
+`List (V n)` inside `V n`, where `n` varies and so is an index: the nesting's
+copy is indexed by `n`, and so is its motive, `motive_2 : (n : Nat) → List (V n)
+→ Sort`, its minor premises binding `n` first, as a nesting naming a field or
+an index does in `Mumi.IndInd`. -/
+
+namespace NestAtIndexU
+set_option mumi.mahlo false
+mumi_spec (simp := [V.rec_many, V.casesOn_many])
 mutual
 inductive V (n : Nat) : Type where
+  | leaf (k : Fin (n + 1)) : V n
   | deeper (v : V (n + 1)) : V n
   | many (vs : List (V n)) : V n
 def VEl (n : Nat) : V n → Type
+  | .leaf _ => Fin (n + 1)
   | .deeper v => VEl (n + 1) v
-  | .many vs => Unit
+  | .many vs => VEls n vs
+def VEls (n : Nat) : List (V n) → Type
+  | [] => Unit
+  | v :: vs => VEl n v × VEls n vs
 end
+
+example (v : V 1) : VEl 0 (.deeper v) = VEl 1 v := rfl
+example (v : V 2) : VEl 2 (.many [v]) = (VEl 2 v × Unit) := rfl
+/-- info: 'NestAtIndexU.V.rec' does not depend on any axioms -/
+#guard_msgs in
+#print axioms V.rec
+end NestAtIndexU
+
+namespace NestAtIndexL
+set_option mumi.mahlo true
+mumi_spec (simp := [V.rec_many, V.casesOn_many])
+mutual
+inductive V (n : Nat) : Type 1 where
+  | leaf (k : Fin (n + 1)) : V n
+  | deeper (v : V (n + 1)) : V n
+  | many (vs : List (V n)) : V n
+def VEl (n : Nat) : V n → Type
+  | .leaf _ => Fin (n + 1)
+  | .deeper v => VEl (n + 1) v
+  | .many vs => VEls n vs
+def VEls (n : Nat) : List (V n) → Type
+  | [] => Unit
+  | v :: vs => VEl n v × VEls n vs
+end
+
+example (v : V 1) : VEl 0 (.deeper v) = VEl 1 v := by simp
+/-- info: 'NestAtIndexL.V.rec' depends on axioms: [IR.mahlo] -/
+#guard_msgs in
+#print axioms V.rec
+end NestAtIndexL
+
+-- a decoder may name the index otherwise: one copy for `List (V n)` and `List (V m)`
+namespace NestAtIndexRenamed
+set_option mumi.mahlo false
+mumi_spec (simp := [V.rec_many, V.casesOn_many])
+mutual
+inductive V (n : Nat) : Type where
+  | leaf (k : Fin (n + 1)) : V n
+  | many (vs : List (V n)) : V n
+  | deeper (v : V (n + 1)) : V n
+def VEl (n : Nat) : V n → Type
+  | .leaf _ => Fin (n + 1)
+  | .many vs => VEls n vs
+  | .deeper v => VEl (n + 1) v
+def VEls (m : Nat) : List (V m) → Type
+  | [] => Unit
+  | v :: vs => VEl m v × VEls m vs
+end
+end NestAtIndexRenamed
+
+-- a nesting naming a field: the copies of `List (Fin k × W)` and `Fin k × W` indexed by `k`
+namespace NestAtField
+set_option mumi.mahlo false
+mumi_spec (simp := [W.rec_vec, W.casesOn_vec])
+mutual
+inductive W : Type where
+  | base : W
+  | vec (k : Nat) (ws : List (Fin k × W)) : W
+def WEl : W → Type
+  | .base => Unit
+  | .vec k ws => Fin k
+end
+end NestAtField
 
 /-! ## `Sort` -/
 

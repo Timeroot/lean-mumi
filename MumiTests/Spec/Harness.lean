@@ -1535,7 +1535,8 @@ def specify (r : Run) (elems : Array Syntax) (sectionVars : Array Expr) (native 
   let mut nested : Array Expr := #[]
   for k in data ++ props do
     for c in members[k]!.decl[4].getArgs do
-      for n in ← elabCtor members[k]! params c fun fields _ => nestedIn params fields do
+      -- a parameter that varies is an index: a nesting naming it is abstracted over it
+      for n in ← elabCtor members[k]! params c fun fields _ => nestedIn (params.extract 0 uniform) fields do
         unless nested.contains n do nested := nested ++ (← withSiblings n).filter (!nested.contains ·)
   let mut i := 0
   while i < nested.size do
@@ -1547,7 +1548,7 @@ def specify (r : Run) (elems : Array Syntax) (sectionVars : Array Expr) (native 
       let some ctors ← writtenCtors? ind | return #[]
       ctors.flatMapM fun ctor => do
         let cty ← instantiateForall ((← getConstInfo ctor).instantiateTypeLevelParams lvls) n.getAppArgs
-        forallTelescope cty fun fields _ => nestedIn params fields
+        forallTelescope cty fun fields _ => nestedIn (params.extract 0 uniform) fields
     for m in found do
       unless nested.contains m do nested := nested ++ (← withSiblings m).filter (!nested.contains ·)
   let b : Block := { members, tys, params, uniform }
