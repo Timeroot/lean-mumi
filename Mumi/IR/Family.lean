@@ -1363,7 +1363,7 @@ private def emitGraph (b : Block) : CommandElabM Unit := do
     let arity := if arity.isEmpty then "" else String.intercalate " → " arity.toList ++ " → "
     ds := ds.push ("inductive " ++ graphName m ++ " " ++ ps ++ " : " ++ arity ++ withParams b (semName m) (semIdxNames b i) ++ " → Type (" ++ b.graphLevel m ++ ") where\n" ++ String.intercalate "\n" cs.toList)
   -- the block is induction-inductive whenever the written one was; keep the joint recursor
-  emit ("set_option mumi.separate false in\nmutual\n" ++ String.intercalate "\n" ds.toList ++ "\nend")
+  emit ("set_option mumi.separate false in\nset_option inductive.autoPromoteIndices false in\nmutual\n" ++ String.intercalate "\n" ds.toList ++ "\nend")
 
 /-- For each data member, the data members whose motives its graph's recursor
 takes, read off the recursor's type. -/
@@ -1415,7 +1415,7 @@ private def emitWf (b : Block) : CommandElabM Unit := do
     let self := if m.prop then "" else
       "(_ir_s : " ++ withParams b (semName m) (semIdxNames b i) ++ ") → (_ir_a : " ++ withParams b (graphName m) (graphIdxNames b i ++ #["_ir_s"]) ++ ") → "
     ds := ds.push ("inductive " ++ wfName m ++ " " ++ ps ++ " : " ++ arity ++ self ++ "Prop where\n" ++ String.intercalate "\n" cs.toList)
-  emit ("mutual\n" ++ String.intercalate "\n" ds.toList ++ "\nend")
+  emit ("set_option inductive.autoPromoteIndices false in\nmutual\n" ++ String.intercalate "\n" ds.toList ++ "\nend")
 
 /-- The conjunction of what constructor `ci` of `i`'s well-formedness carries, over the graph fields. -/
 private def wfConj (b : Block) (i ci : Nat) : CommandElabM (GraphFields × String) := do
@@ -2914,7 +2914,8 @@ private def emitGood (b : Block) : CommandElabM Unit := do
     let arity := if arity.isEmpty then "" else String.intercalate " → " arity.toList ++ " → "
     let self := if m.prop then "" else rawAt b k ++ " → "
     gs := gs.push ("inductive " ++ goodName m ++ " " ++ ps ++ " : " ++ arity ++ self ++ "Prop where\n" ++ String.intercalate "\n" cs.toList)
-  emitL ("mutual\n" ++ String.intercalate "\n" gs.toList ++ "\nend")
+  -- an index each constructor fixes to a field of its own (`base (n : Nat) : V n` alone) stays one
+  emitL ("set_option inductive.autoPromoteIndices false in\nmutual\n" ++ String.intercalate "\n" gs.toList ++ "\nend")
   -- the coherence a certificate yields, stated at whatever the index's semantics is defeq to
   for k in dataMembers b do
     if !indexed b k then continue
@@ -4174,8 +4175,9 @@ private def copyPattern (here : Array String) (n : Nesting) (p : Syntax) : Comma
   parseTerm (app ("." ++ short.toString) (here ++ (← args.mapM text)))
 
 /-- A term of a nested application, built out of `ind`'s constructors, as one of
-its copy: `[a]` as `.cons a .nil`.  What is no constructor of `ind` stays. -/
-private partial def copyTerm (ind : Name) (t : Syntax) : CommandElabM Syntax := do
+its copy: `[a]` as `.cons a .nil`.  What is no constructor of `ind` stays.  A copy
+indexed by locals takes them first, at each constructor: `here`. -/
+private partial def copyTerm (ind : Name) (t : Syntax) (here : Array String := #[]) : CommandElabM Syntax := do
   let t' ← liftMacroM (expandMacros t)
   let (h, args) := unapp t'
   let short? : Option Name ← do
@@ -4186,12 +4188,12 @@ private partial def copyTerm (ind : Name) (t : Syntax) : CommandElabM Syntax := 
       | none => pure none
     else pure none
   let some short := short? | return t
-  parseTerm (app ("(." ++ short.toString) (← args.mapM fun a => do text (← copyTerm ind a)) ++ ")")
+  parseTerm (app ("(." ++ short.toString) (here ++ (← args.mapM fun a => do text (← copyTerm ind a here))) ++ ")")
 
 /-- `s` with every application of a held proposition `P` read at its copy: an
 argument at an index of a nested type, `P []`, built out of the copy's
 constructors. -/
-private partial def copyHeldArgs (held : Array (Name × Nat × Array (Nat × Name))) (s : Syntax) :
+private partial def copyHeldArgs (held : Array (Name × Nat × Array (Nat × Name × Array Nat))) (s : Syntax) :
     CommandElabM Syntax := do
   let (h, args) := unapp s
   if h.isIdent && !args.isEmpty then
@@ -4200,7 +4202,12 @@ private partial def copyHeldArgs (held : Array (Name × Nat × Array (Nat × Nam
       for k in [:args.size] do
         let a ← copyHeldArgs held args[k]!
         match pos.find? (·.1 + np == k) with
-        | some (_, ind) => args' := args'.push (← copyTerm ind a)
+        -- the copy's own indices, the arguments at the indices its nesting names
+        | some (_, ind, ip) =>
+          let here ← ip.mapM fun j => do
+            let some x := args[np + j]? | throwErrorAt s "Expected an argument for every index of `{h.getId}` here"
+            pure (par (← text x))
+          args' := args'.push (← copyTerm ind a here)
         | none => args' := args'.push a
       return ← parseTerm ("(" ++ app (← text h) (← args'.mapM text) ++ ")")
   match s with
@@ -4246,7 +4253,7 @@ def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
   let mut heldProps : Array Name := #[]
   let mut heldDecoders : Array Name := #[]
   -- and where each is indexed by one: past the explicit parameters, the index, the nesting
-  let mut heldAt : Array (Name × Nat × Array (Nat × Name)) := #[]
+  let mut heldAt : Array (Name × Nat × Array (Nat × Name × Array Nat)) := #[]
   -- of those, the data members
   let mut heldData : Array Name := #[]
   let nExplicit := (ps.filter (·.info == .default)).size
@@ -4255,7 +4262,17 @@ def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
     let (idx, res) ← telescope ty
     let mut pos := #[]
     for k in [:idx.size] do
-      if let some (ind, _) ← nestedApp? members idx[k]!.type paramNames localNames then pos := pos.push (k, ind)
+      if let some (ind, args) ← nestedApp? members idx[k]!.type paramNames localNames then
+        -- the indices before it its nesting names, which its copy is indexed by
+        let named ← localsNamed members paramNames locals (args.flatMap identsOf)
+        let ip ← named.mapM fun (x, _) => do
+          let some j := (idx.extract 0 k).findIdx? (·.name == x)
+            | throwErrorAt idx[k]!.type "IR prototype does not yet take a carrier indexed by `{idx[k]!.type}`, a nested application naming `{x}`, which is no earlier index"
+          pure j
+        -- a proposition's recursion is built with the data's, which takes one index at a nesting
+        if !ip.isEmpty && (unparen res).isOfKind ``Parser.Term.prop then
+          throwErrorAt idx[k]!.type "IR prototype does not yet take a proposition indexed by `{idx[k]!.type}`, a nested application naming an earlier index"
+        pos := pos.push (k, ind, ip)
     unless pos.isEmpty do
       let name := e[1][1][0].getId
       -- a data member so held: its decoders are over the copy too
@@ -4478,10 +4495,13 @@ private partial def heldReadBack (b : Block) (dn : Denested) (ns : Name) (ps : A
     if let some nest := dn.nestings.find? (fun nest => ns ++ nest.copy == n.getPrefix) then
       let cp ← getConstInfo (ns ++ nest.copy ++ `toOrig)
       let orig ← forallTelescope cp.type fun xs o => mkLambdaFVars xs.pop o
-      let app := (orig.instantiateLevelParams cp.levelParams us).beta ps
+      -- a copy indexed by locals takes them first, `cons n v l`: the original at them
+      let nIdx := nest.idx.size
+      let idxArgs ← (extra.extract 0 nIdx).mapM go
+      let app := (orig.instantiateLevelParams cp.levelParams us).beta (ps ++ idxArgs)
       let .const ind ivs := (← whnfR app).getAppFn | return mkAppN f (← args.mapM go)
       return mkAppN (mkConst (ind ++ Name.mkSimple n.getString!) ivs)
-        ((← whnfR app).getAppArgs ++ (← extra.mapM go))
+        ((← whnfR app).getAppArgs ++ (← (extra.extract nIdx extra.size).mapM go))
     if let some d := dn.heldProps.find? (fun d => ns ++ hidden d == n) then
       return mkAppN (mkConst (ns ++ d) us) (ps ++ (← extra.mapM go))
     return mkAppN f (← args.mapM go)
@@ -4503,7 +4523,8 @@ private partial def publishHeldProps (b : Block) (dn : Denested) (ns : Name) (fi
       let d' := d.headBeta
       let cp? := dn.nestings.find? fun nest => d'.getAppFn.isConstOf (ns ++ nest.copy)
       if let some nest := cp? then
-        let ofO := mkAppN (← mkConstWithLevelParams (ns ++ nest.copy ++ `ofOrig)) (args.extract 0 np)
+        -- at the copy's parameters and indices, `List (V n)`'s `n`
+        let ofO := mkAppN (← mkConstWithLevelParams (ns ++ nest.copy ++ `ofOrig)) d'.getAppArgs
         let oty ← whnfCore (← inferType ofO)
         let .forallE _ orig _ _ := oty | throwError "`ofOrig` takes nothing"
         withLocalDecl n bi orig fun y =>
@@ -5269,14 +5290,18 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
   -- a data member held over a copy, as `B` over `A.nested_List_1`: its name, and each index at a
   -- nesting, its copy and that copy's index arguments
   let heldName (k : Nat) : Option Name := dn.heldProps.find? (hidden · == b.members[k]!.name)
-  let heldAt (k : Nat) : Array (Nat × Nat × Array Syntax) := Id.run do
+  let heldTbl ← (Array.range b.members.size).mapM fun k => do
     if b.members[k]!.prop || (heldName k).isNone then return #[]
     let is := pubIndicesOf b k
-    let mut out := #[]
+    let mut out : Array (Nat × Nat × Array String) := #[]
     for p in [:is.size] do
       if let some (j, args) := is[p]!.member then
-        if let some i := copyOf j then out := out.push (p, i, args)
+        if let some i := copyOf j then out := out.push (p, i, ← args.mapM text)
     return out
+  let heldAt (k : Nat) : Array (Nat × Nat × Array String) := heldTbl[k]!
+  -- those index arguments of a copy (`n` of `List (V n)`) where `k`'s indices are called `idx`
+  let hA (k : Nat) (as idx : Array String) : Array String :=
+    as.map fun a => substNames a ((pubIndicesOf b k).map (·.name)) idx
   let memberOf (i : Nat) : Nat := (b.members.findIdx? (·.name == dn.nestings[i]!.copy)).getD 0
   let first := b.members[0]!.name.toString
   -- with a `Prop` member these are the recursion over the data, which the block's own is built
@@ -5287,6 +5312,9 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     | none => ((heldName k).getD b.members[k]!.name).toString ++ (if hasProp then "._data_rec" else ".rec")
   let copyName (i : Nat) := dn.nestings[i]!.copy.toString
   let orig (i : Nat) := par dn.nestings[i]!.orig
+  -- the original at the copy's index arguments `as`, `List (V m)`
+  let origAt (i : Nat) (as : Array String) : String :=
+    par (substNames dn.nestings[i]!.orig (dn.nestings[i]!.idx.map (·.1)) as)
   let at_ (n : String) (xs : Array String) := app ("@" ++ n) (pa ++ xs)
   -- an eliminator at a universe of its own: not the block's, which `emit` pins
   let ns ← getCurrNamespace
@@ -5400,7 +5428,8 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     -- it reads any index of carrier type: `fs l` is the copy's decoder at it
     let dargs := d.params.map fun p => if p.anon then p.argText else p.name.toString
     let mut didx := d.idx.map (·.name.toString)
-    for (p, i, _) in held do didx := didx.set! p (at_ (copyName i ++ ".ofOrig") #[didx[p]!])
+    let dnames := didx
+    for (p, i, as) in held do didx := didx.set! p (at_ (copyName i ++ ".ofOrig") (hA d.target as dnames ++ #[didx[p]!]))
     let idxDecl ← d.idx.mapM fun x => do dc (← fieldDecl x)
     emitDef (d.doc ++ "@[reducible] ") (dname.toString ++ " " ++ (← decParamsDecl d) ++ " " ++ join idxDecl ++ " : " ++
       (← dc (← decoderTail d)) ++ " := fun _ir_x => " ++ app ("@" ++ (hidden dname).toString) (dargs ++ didx ++ #["_ir_x"]))
@@ -5432,7 +5461,8 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
   -- the index at the copy, for the recursion over the copies
   let heldIdx (k : Nat) : Array String := Id.run do
     let mut idx := pubIdxNames b k
-    for (p, i, _) in heldAt k do idx := idx.set! p (at_ (copyName i ++ ".ofOrig") #[idx[p]!])
+    let idx0 := idx
+    for (p, i, as) in heldAt k do idx := idx.set! p (at_ (copyName i ++ ".ofOrig") (hA k as idx0 ++ #[idx[p]!]))
     return idx
   -- the order the recursion over the copies takes its motives in: as the block was elaborated,
   -- dependencies first, which need not be as written (`B : List A → Type` after the copy)
@@ -5458,13 +5488,6 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
   let fibre := full.any fun k => !(heldAt k).isEmpty
   -- a copy a field is of is over the fibre of its own `ofOrig` as well, at the major
   let fibreCopy (k : Nat) : Bool := fibre && (copyOf k).isSome && scope.contains k
-  for k in full do
-    if fibreCopy k && !(pubIdxNames b k).isEmpty then
-      throwError "IR prototype does not yet take a carrier indexed by a nested application in a block with a nesting at a field or an index, as `{dn.nestings[(copyOf k).get!]!.orig}`"
-  for k in full do
-    for (_, i, args) in heldAt k do
-      unless args.isEmpty do
-        throwError "IR prototype does not yet take a carrier indexed by `{dn.nestings[i]!.orig}`, a nested application at a field or an index"
   -- Every motive of one recursion is at one universe: a held member's quantifies over the
   -- originals of its nested indices, one binder per slot, so each other one is lifted once per
   -- slot (`Mumi.Up`), and a held member with fewer such indices takes `PUnit`s first.  The slots
@@ -5518,10 +5541,10 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     let mut e := ""
     let hs := heldAt j
     for n in [:hs.size] do
-      let (p, i, _) := hs[n]!
+      let (p, i, as) := hs[n]!
       let c := "(congrArg (fun _ir_z => " ++ typeAt b j (state.set! p "_ir_z") ++ ") " ++ eV n ++ ")"
       e := if n == 0 then c else "(Eq.trans " ++ c ++ " " ++ e ++ ")"
-      state := state.set! p (at_ (copyName i ++ ".ofOrig") #[lV n])
+      state := state.set! p (at_ (copyName i ++ ".ofOrig") (hA j as base ++ #[lV n]))
     return "(Eq.symm " ++ e ++ ")"
   -- an index term `targ` at copy `i`, in a constructor `c`, over the originals: its copy-typed
   -- fields through `toOrig`, with `ofOrig` of that being `targ`
@@ -5538,9 +5561,15 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
       let some i' := copyField f | continue
       let deflt ← across ".toOrig" i' f
       let mut entry := (f.name, deflt, ← across ".ofOrig_toOrig" i' f)
+      let res ← c.result.mapM fun a => do return par (← text a)
       for n in [:hs.size] do
-        let (p, i, _) := hs[n]!
+        let (p, i, as) := hs[n]!
+        let as := hA j as res
         let some path := fieldPath c.result[p]! f.name | continue
+        -- past the copy's own indices, which the original's constructor does not take
+        let nI := dn.nestings[i]!.idx.size
+        if path.any (fun (_, k, _) => k < nI) then continue
+        let path := path.map fun (s, k, a) => (s, k - nI, a - nI)
         let some (.inductInfo ii) := (← getEnv).find? dn.nestings[i]!.ind | continue
         -- every constructor's alternative, a default one taking `propext`
         let others ← ii.ctors.toArray.mapM fun ctor => do
@@ -5558,17 +5587,18 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
                 String.join (others.toList.filter (·.1 != ctor) |>.map fun (c', n) =>
                   " | " ++ c'.toString ++ String.join ((List.replicate n " _")) ++ " => " ++ deflt) ++ ")"
         let some pub := proj (lV n) 0 path | continue
-        let toO := at_ (copyName i ++ ".toOrig") #[]
+        let toO := at_ (copyName i ++ ".toOrig") as
+        let fa ← fArgs f
         let prf := "(by have _ir_h : " ++ lV n ++ " = " ++ app toO #[par (← text c.result[p]!)] ++
-          " := Eq.trans (Eq.symm " ++ at_ (copyName i ++ ".toOrig_ofOrig") #[lV n] ++ ") (congrArg " ++ toO ++ " " ++ eV n ++
-          "); subst _ir_h; " ++ byEqs ++ "; exact " ++ at_ (copyName i' ++ ".ofOrig_toOrig") #[f.name.toString] ++ ")"
+          " := Eq.trans (Eq.symm " ++ at_ (copyName i ++ ".toOrig_ofOrig") (as ++ #[lV n]) ++ ") (congrArg " ++ toO ++ " " ++ eV n ++
+          "); subst _ir_h; " ++ byEqs ++ "; exact " ++ (← across ".ofOrig_toOrig" i' f) ++ ")"
         -- stated, wherever it is used
-        let prf := "(" ++ prf ++ " : @Eq " ++ copyName i' ++ " " ++ at_ (copyName i' ++ ".ofOrig") #[pub] ++ " " ++ f.name.toString ++ ")"
+        let prf := "(" ++ prf ++ " : @Eq " ++ par (at_ (copyName i') fa) ++ " " ++ at_ (copyName i' ++ ".ofOrig") (fa ++ #[pub]) ++ " " ++ f.name.toString ++ ")"
         entry := (f.name, pub, prf)
         break
       out := out.push entry
     return out
-  let overOrig (c : Ctor) (i : Nat) (targ : Syntax) (table : Array (Name × String × String)) :
+  let overOrig (c : Ctor) (i : Nat) (ias : Array String) (targ : Syntax) (table : Array (Name × String × String)) :
       CommandElabM (String × String) := do
     let copyFields := c.fields.filter fun f => (copyField f).isSome
     let mut toPub : Array (Name × Syntax) := #[]
@@ -5577,7 +5607,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
       let i' := (copyField f).get!
       let some (_, pub, _) := table.find? (·.1 == f.name) | continue
       toPub := toPub.push (f.name, ← parseTerm pub)
-      back := back.push (f.name, ← parseTerm (at_ (copyName i' ++ ".ofOrig") #[pub]))
+      back := back.push (f.name, ← parseTerm (at_ (copyName i' ++ ".ofOrig") ((← fArgs f) ++ #[pub])))
     let named := copyFields.filter fun f => mentions targ #[f.name]
     let pub ← dc (← text1 (subst targ toPub))
     if named.isEmpty then return (pub, "rfl")
@@ -5588,7 +5618,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
       let q := "_ir_q_" ++ f.name.toString
       haves := haves.push ("have " ++ q ++ " := " ++ prf)
       qs := qs.push q
-    let e := "(by " ++ "; ".intercalate haves.toList ++ "; show @Eq " ++ copyName i ++ " " ++ par (← text1 (subst targ back)) ++ " " ++
+    let e := "(by " ++ "; ".intercalate haves.toList ++ "; show @Eq " ++ par (at_ (copyName i) ias) ++ " " ++ par (← text1 (subst targ back)) ++ " " ++
       par (← text targ) ++ "; repeat (first " ++ String.join (qs.toList.map fun q => "| rw [" ++ q ++ "] ") ++ "))"
     return (pub, e)
   -- `v`, the public case of a copy's constructor, over the fibre: at `l`, the original it is
@@ -5598,11 +5628,13 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     let conv ← convAll ".toOrig" c
     let pubCtor ← dc (ctorApp b j ci conv)
     let byEqs := "(by repeat (first " ++ String.join (toOrigEqs.toList.map fun e => "| rw [" ++ e ++ "] ") ++ "))"
-    let toO := at_ (copyName i ++ ".toOrig") #[]
-    let d := "(Eq.symm (Eq.trans (Eq.symm " ++ at_ (copyName i ++ ".toOrig_ofOrig") #["_ir_l0"] ++
+    -- a copy indexed by locals (`List (V n)`) at the indices of the constructor's conclusion
+    let cidx ← c.pubResult.mapM fun a => do return par (← text a)
+    let toO := at_ (copyName i ++ ".toOrig") cidx
+    let d := "(Eq.symm (Eq.trans (Eq.symm " ++ at_ (copyName i ++ ".toOrig_ofOrig") (cidx ++ #["_ir_l0"]) ++
       ") (Eq.trans (congrArg " ++ toO ++ " _ir_e0) (" ++ byEqs ++ " : " ++ app toO #[ctorApp b j ci (fieldNames c)] ++ " = " ++ pubCtor ++ "))))"
     let pads := Array.replicate (padOf j) "_"
-    return "(fun " ++ join pads ++ " _ir_l0 _ir_e0 => cast (congrArg (fun _ir_z => " ++ app mot #["_ir_z"] ++ ") " ++ d ++ ") " ++ v ++ ")"
+    return "(fun " ++ join pads ++ " _ir_l0 _ir_e0 => cast (congrArg (fun _ir_z => " ++ app mot (cidx ++ #["_ir_z"]) ++ ") " ++ d ++ ") " ++ v ++ ")"
   -- the motive of a held member over the fibre
   let fibreMotive (j : Nat) (mot : String) : String := Id.run do
     let idx := pubIdxNames b j
@@ -5610,8 +5642,9 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     let mut bs := (Array.range (padOf j)).map fun s => "(_ : PUnit.{" ++ slots[s]! ++ "})"
     let mut at_l := idx
     for n in [:hs.size] do
-      let (p, i, _) := hs[n]!
-      bs := bs.push ("(" ++ lV n ++ " : " ++ orig i ++ ") (" ++ eV n ++ " : " ++ at_ (copyName i ++ ".ofOrig") #[lV n] ++ " = " ++ idx[p]! ++ ")")
+      let (p, i, as) := hs[n]!
+      let as := hA j as idx
+      bs := bs.push ("(" ++ lV n ++ " : " ++ origAt i as ++ ") (" ++ eV n ++ " : " ++ at_ (copyName i ++ ".ofOrig") (as ++ #[lV n]) ++ " = " ++ idx[p]! ++ ")")
       at_l := at_l.set! p (lV n)
     return "(fun " ++ join idx ++ " (_ir_t : " ++ typeAt b j idx ++ ") => ∀ " ++ join bs ++ ", " ++
       app mot (at_l ++ #["(cast " ++ fibreEq j idx ++ " _ir_t)"]) ++ ")"
@@ -5629,13 +5662,14 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     let byEqs := "repeat (first " ++ String.join (toOrigEqs.toList.map fun e => "| rw [" ++ e ++ "] ") ++ ")"
     -- `pub = l`: `l` is `toOrig x` by the fibre, which is the original by `toOrig`'s equations
     let dEq (n : Nat) : String :=
-      let (p, i, _) := hs[n]!
-      let toO := at_ (copyName i ++ ".toOrig") #[]
+      let (p, i, as) := hs[n]!
+      let as := hA j as res
+      let toO := at_ (copyName i ++ ".toOrig") as
       "(by have _ir_h : " ++ lV n ++ " = " ++ app toO #[res[p]!] ++ " := Eq.trans (Eq.symm " ++
-        at_ (copyName i ++ ".toOrig_ofOrig") #[lV n] ++ ") (congrArg " ++ toO ++ " " ++ eV n ++ "); subst _ir_h; " ++
+        at_ (copyName i ++ ".toOrig_ofOrig") (as ++ #[lV n]) ++ ") (congrArg " ++ toO ++ " " ++ eV n ++ "); subst _ir_h; " ++
         byEqs ++ "; try rfl)"
     -- one index alone, or the tuple of them
-    let types := hs.map fun (_, i, _) => orig i
+    let types := hs.map fun (_, i, as) => origAt i (hA j as pubs)
     let tupleType := Id.run do
       let mut ty := types.back!
       for n in (List.range (types.size - 1)).reverse do ty := "(PProd " ++ types[n]! ++ " " ++ ty ++ ")"
@@ -5668,11 +5702,11 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     let heq := "(cast_heq " ++ fibreEq j res ++ " " ++ x ++ ").symm"
     -- the public constructor at its fields is this one at `ofOrig (toOrig f)` and the casts
     let heq ← if copyFields.isEmpty then pure heq else do
-      let inner := (Array.range c.fields.size).map fun n =>
+      let inner ← (Array.range c.fields.size).mapM fun n => do
         let f := c.fields[n]!
         match copyField f with
-        | some i' => at_ (copyName i' ++ ".ofOrig") #[conv[n]!]
-        | none => conv[n]!
+        | some i' => return at_ (copyName i' ++ ".ofOrig") ((← fArgs f) ++ #[conv[n]!])
+        | none => return conv[n]!
       let prfs := table.map (·.2.2)
       let h1 := "(by congr 1 <;> first | rfl | exact HEq.rfl" ++
         String.join (prfs.toList.map fun l => " | exact " ++ l ++ " | exact heq_of_eq " ++ l) ++
@@ -5691,8 +5725,8 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     if fibreCopy j then
       let i := (copyOf j).get!
       let pads := (Array.range (padOf j)).map fun s => "(_ : PUnit.{" ++ slots[s]! ++ "})"
-      motivesC := motivesC.push ("(fun (_ir_c : " ++ typeAt b j #[] ++ ") => ∀ " ++ join pads ++ " (_ir_l0 : " ++ orig i ++
-        ") (_ir_e0 : " ++ at_ (copyName i ++ ".ofOrig") #["_ir_l0"] ++ " = _ir_c), " ++ app (motive b j) #["_ir_l0"] ++ ")")
+      motivesC := motivesC.push ("(fun " ++ join idx ++ " (_ir_c : " ++ typeAt b j idx ++ ") => ∀ " ++ join pads ++ " (_ir_l0 : " ++ origAt i idx ++
+        ") (_ir_e0 : " ++ at_ (copyName i ++ ".ofOrig") (idx ++ #["_ir_l0"]) ++ " = _ir_c), " ++ app (motive b j) (idx ++ #["_ir_l0"]) ++ ")")
       continue
     if fibre then
       motivesC := motivesC.push (if (heldAt j).isEmpty then
@@ -5730,14 +5764,16 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
             let (pub, prf) := match table.find? (·.1 == f.name) with
               | some (_, pub, prf) => (pub, prf)
               | none => let i' := (copyOf t').get!
-                (at_ (copyName i' ++ ".toOrig") #[f.name.toString], at_ (copyName i' ++ ".ofOrig_toOrig") #[f.name.toString])
+                let fa := targs.map fun a => par (a.reprint.getD "").trimAscii.toString
+                (at_ (copyName i' ++ ".toOrig") (fa ++ #[f.name.toString]), at_ (copyName i' ++ ".ofOrig_toOrig") (fa ++ #[f.name.toString]))
             ihArgs := ihArgs.push (untypedLambda dom (app ih (dom ++ Array.replicate (padOf t') "PUnit.unit" ++ #[pub, prf])))
           else if (heldAt t').isEmpty then
             ihArgs := ihArgs.push (untypedLambda dom (downs (app ih dom)))
           else
             let mut fa := Array.replicate (padOf t') "PUnit.unit"
-            for (p, i', _) in heldAt t' do
-              let (pub, e) ← overOrig c i' targs[p]! table
+            let targsT ← targs.mapM fun a => do return par (← text a)
+            for (p, i', as) in heldAt t' do
+              let (pub, e) ← overOrig c i' (hA t' as targsT) targs[p]! table
               fa := fa ++ #[par pub, e]
             ihArgs := ihArgs.push (untypedLambda dom (app ih (dom ++ fa)))
         | none => ihArgs := ihArgs.push ih
@@ -5751,12 +5787,14 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
         let mut e := ""
         let mut n := 0
         let mut moved := false
-        for (p, i', _) in heldAt t' do
-          let (pub, pe) ← overOrig c i' targs[p]! table
+        let state0 := state
+        for (p, i', as) in heldAt t' do
+          let as := hA t' as state0
+          let (pub, pe) ← overOrig c i' as targs[p]! table
           if pe != "rfl" then moved := true
           let cg := "(congrArg (fun _ir_z => " ++ typeAt b t' (state.set! p "_ir_z") ++ ") " ++ pe ++ ")"
           e := if n == 0 then cg else "(Eq.trans " ++ cg ++ " " ++ e ++ ")"
-          state := state.set! p (at_ (copyName i' ++ ".ofOrig") #[par pub])
+          state := state.set! p (at_ (copyName i' ++ ".ofOrig") (as ++ #[par pub]))
           n := n + 1
         if !moved then return f.name.toString
         return "(cast (Eq.symm " ++ e ++ ") " ++ f.name.toString ++ ")"
@@ -5833,12 +5871,13 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
       let mut rhsA := #[]
       let mut substs := #[]
       for n in [:(heldAt k).size] do
-        let (p, i, _) := (heldAt k)[n]!
+        let (p, i, as) := (heldAt k)[n]!
+        let as := hA k as idx
         let a := "_ir_a" ++ toString n
         let b' := "_ir_b" ++ toString n
-        bs := bs.push ("(" ++ a ++ " " ++ b' ++ " : " ++ orig i ++ ") (_ir_h" ++ toString n ++ " : " ++ a ++ " = " ++ b' ++ ") (_ir_x" ++
-          toString n ++ " : " ++ at_ (copyName i ++ ".ofOrig") #[a] ++ " = " ++ idx[p]! ++ ") (_ir_y" ++ toString n ++ " : " ++
-          at_ (copyName i ++ ".ofOrig") #[b'] ++ " = " ++ idx[p]! ++ ")")
+        bs := bs.push ("(" ++ a ++ " " ++ b' ++ " : " ++ origAt i as ++ ") (_ir_h" ++ toString n ++ " : " ++ a ++ " = " ++ b' ++ ") (_ir_x" ++
+          toString n ++ " : " ++ at_ (copyName i ++ ".ofOrig") (as ++ #[a]) ++ " = " ++ idx[p]! ++ ") (_ir_y" ++ toString n ++ " : " ++
+          at_ (copyName i ++ ".ofOrig") (as ++ #[b']) ++ " = " ++ idx[p]! ++ ")")
         lhsA := lhsA ++ #[a, "_ir_x" ++ toString n]
         rhsA := rhsA ++ #[b', "_ir_y" ++ toString n]
         substs := substs.push ("subst _ir_h" ++ toString n)
@@ -5921,10 +5960,11 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
       -- induction, each case at `l` being at the original of the constructor
       let pads := (Array.range (padOf k)).map fun s => "_ir_p" ++ toString s
       let padBs := (Array.range (padOf k)).map fun s => "(_ir_p" ++ toString s ++ " : PUnit.{" ++ slots[s]! ++ "})"
-      let stmt (c : String) := "∀ " ++ join padBs ++ " (_ir_l0 : " ++ orig i ++ ") (_ir_e0 : " ++
-        at_ (C ++ ".ofOrig") #["_ir_l0"] ++ " = " ++ c ++ "), " ++
-        app ("@" ++ free (elimName b m "rec")) (pa ++ motivesC ++ minorsC ++ #[c] ++ pads ++ #["_ir_l0", "_ir_e0"]) ++ " = " ++
-        app ("@" ++ recOf k) (pa ++ motiveArgs ++ minorArgs ++ #["_ir_l0"])
+      let kidx := pubIdxNames b k
+      let stmt (xs : Array String) (c : String) := "∀ " ++ join padBs ++ " (_ir_l0 : " ++ origAt i xs ++ ") (_ir_e0 : " ++
+        at_ (C ++ ".ofOrig") (xs ++ #["_ir_l0"]) ++ " = " ++ c ++ "), " ++
+        app ("@" ++ free (elimName b m "rec")) (pa ++ motivesC ++ minorsC ++ xs ++ #[c] ++ pads ++ #["_ir_l0", "_ir_e0"]) ++ " = " ++
+        app ("@" ++ recOf k) (pa ++ motiveArgs ++ minorArgs ++ xs ++ #["_ir_l0"])
       let byEqs := "(by repeat (first " ++ String.join (toOrigEqs.toList.map fun e => "| rw [" ++ e ++ "] ") ++ "))"
       let otherCopies := order.filter (· > i)
       let mut ms := #[]
@@ -5933,8 +5973,9 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
         let own := c.fields.filter fun f => (dataTarget b f).any (·.1 == k)
         let conv ← convAll ".toOrig" c
         let pubC ← dc (ctorApp b k ci conv)
-        let toO := at_ (C ++ ".toOrig") #[]
-        let hl := "(Eq.trans (Eq.symm " ++ at_ (C ++ ".toOrig_ofOrig") #["_ir_l0"] ++ ") (Eq.trans (congrArg " ++ toO ++
+        let cidx ← c.pubResult.mapM fun a => do return par (← text a)
+        let toO := at_ (C ++ ".toOrig") cidx
+        let hl := "(Eq.trans (Eq.symm " ++ at_ (C ++ ".toOrig_ofOrig") (cidx ++ #["_ir_l0"]) ++ ") (Eq.trans (congrArg " ++ toO ++
           " _ir_e0) (" ++ byEqs ++ " : " ++ app toO #[ctorApp b k ci (fieldNames c)] ++ " = " ++ pubC ++ ")))"
         let rws := own.map (fun f => "_ir_ihI_" ++ f.name.toString) ++
           otherCopies.map (fun i' => copyName i' ++ ".rec_ofOrig")
@@ -5946,9 +5987,10 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
           ("(by
     " ++ String.intercalate "
     " steps.toList ++ ")"))
-      emit ("theorem " ++ C ++ ".rec_ofOrig " ++ common ++ " (_ir_c : " ++ typeAt b k #[] ++ ") : " ++ stmt "_ir_c" ++ " :=
+      emit ("theorem " ++ C ++ ".rec_ofOrig " ++ common ++ " " ++ (← pubArity b k (implicit := true)) ++ " (_ir_c : " ++ typeAt b k kidx ++ ") : " ++
+        stmt kidx "_ir_c" ++ " :=
   " ++
-        app ("@" ++ free (elimName b m "recD")) (pa ++ #["(fun _ir_c => " ++ stmt "_ir_c" ++ ")", "_ir_c"] ++ ms))
+        app ("@" ++ free (elimName b m "recD")) (pa ++ #["(fun " ++ join kidx ++ " _ir_c => " ++ stmt kidx "_ir_c" ++ ")"] ++ kidx ++ #["_ir_c"] ++ ms))
       continue
     let idx := pubIdxNames b k
     let copyRec (x : String) := app ("@" ++ elimName b m "rec") (pa ++ motivesC ++ minorsC ++ idx ++ #[at_ (C ++ ".ofOrig") (idx ++ #[x])])
@@ -5998,7 +6040,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
             "repeat (first | refine (cast_heq _ _).trans ?_ | refine (Mumi.alongIdx_heq _ _ _ _).trans ?_)"]
         for f in copies do
           let i' := (copyField f).get!
-          steps := steps.push ("have _ir_E_" ++ f.name.toString ++ " := " ++ at_ (copyName i' ++ ".toOrig_ofOrig") #[f.name.toString])
+          steps := steps.push ("have _ir_E_" ++ f.name.toString ++ " := " ++ (← across ".toOrig_ofOrig" i' f))
         -- proofs at `toOrig (ofOrig l)` and at `l` are of propositions equal by the round trips
         let rts := "repeat (first " ++ String.join (copies.toList.map fun f => "| rw [_ir_E_" ++ f.name.toString ++ "] ") ++ ")"
         let proofs := "(refine Mumi.heq_of_proofs ?_ _ _; " ++ rts ++ ")"

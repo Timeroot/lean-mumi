@@ -428,6 +428,134 @@ def h : (l : List A) → (b : B l) → g l b → Type
 end
 end NestedIndexDecoderLater
 
+/-! ### At a copy indexed by an earlier index
+
+`B : (n : Nat) → List (V n) → Type`: the nesting names `n`, so its copy is
+indexed by it, `V.nested_List_1 n`, and `B n l` is the member over it at
+`ofOrig l`, as for an unindexed copy; the copy's constructors take `n` first
+inside, and nothing of that is public. -/
+
+namespace NestedIndexAtIndex
+mumi_spec
+mutual
+inductive V : Nat → Type where
+  | base (n : Nat) : V n
+  | up (n : Nat) (v : V (n + 1)) : V n
+inductive B : (n : Nat) → List (V n) → Type where
+  | mk (n : Nat) (v : V n) : B n [v]
+  | two (n : Nat) (v w : V n) (b : B n [v]) : B n [v, w]
+def f : (n : Nat) → V n → Type
+  | _, .base n => Fin n
+  | _, .up n v => f (n + 1) v
+def g : (n : Nat) → (l : List (V n)) → B n l → Type
+  | _, _, .mk n v => f n v
+  | _, _, .two n v w b => g n [v] b × f n w
+end
+
+example (v : V 2) : g 2 [v] (B.mk 2 v) = f 2 v := rfl
+/-- info: @V.nested_List_1.ofOrig : {n : Nat} → List (V n) → V.nested_List_1 n -/
+#guard_msgs in
+#check @V.nested_List_1.ofOrig
+end NestedIndexAtIndex
+
+-- the nesting names a later index than the first; a decoder calls the indices otherwise
+namespace NestedIndexAtIndexLater
+mumi_spec
+mutual
+inductive V : Nat → Type where
+  | base (n : Nat) : V n
+  | up (n : Nat) (v : V (n + 1)) : V n
+inductive B : (m : Nat) → (n : Nat) → List (V n) → Type where
+  | mk (m n : Nat) (v : V n) : B m n [v]
+def f : (n : Nat) → V n → Type
+  | _, .base n => Fin n
+  | _, .up n v => f (n + 1) v
+def g : (j : Nat) → (k : Nat) → (l : List (V k)) → B j k l → Type
+  | _, _, _, .mk m n v => f n v × Fin m
+end
+
+example (v : V 2) : g 1 2 [v] (B.mk 1 2 v) = (f 2 v × Fin 1) := rfl
+end NestedIndexAtIndexLater
+
+-- two nestings at one index, two copies indexed by it
+namespace NestedIndexAtIndexTwo
+mumi_spec
+mutual
+inductive V : Nat → Type where
+  | base (n : Nat) : V n
+  | up (n : Nat) (v : V (n + 1)) : V n
+inductive B : (n : Nat) → List (V n) → Option (V n) → Type where
+  | mk (n : Nat) (v : V n) : B n [v] (some v)
+def f : (n : Nat) → V n → Type
+  | _, .base n => Fin n
+  | _, .up n v => f (n + 1) v
+end
+end NestedIndexAtIndexTwo
+
+-- a nested field of its own, at the indexed copy: read off the point `v :: t` of the fibre
+namespace NestedIndexAtIndexField
+mumi_spec (simp := [B.rec_cons])
+mutual
+inductive V : Nat → Type where
+  | base (n : Nat) : V n
+  | up (n : Nat) (v : V (n + 1)) : V n
+inductive B : (n : Nat) → List (V n) → Type where
+  | nil (n : Nat) : B n []
+  | cons (n : Nat) (v : V n) (t : List (V n)) (b : B n t) : B n (v :: t)
+def f : (n : Nat) → V n → Type
+  | _, .base n => Fin n
+  | _, .up n v => f (n + 1) v
+end
+end NestedIndexAtIndexField
+
+-- the same copy reached from a field elsewhere in the block, over the fibre at its index
+namespace NestedIndexAtIndexBeside
+mumi_spec (simp := [V.rec_many, V.casesOn_many])
+mutual
+inductive V : Nat → Type where
+  | base (n : Nat) : V n
+  | many (n : Nat) (vs : List (V n)) : V n
+inductive B : (n : Nat) → List (V n) → Type where
+  | mk (n : Nat) (v : V n) : B n [v]
+def f : (n : Nat) → V n → Type
+  | _, .base n => Fin n
+  | _, .many n vs => Unit
+end
+end NestedIndexAtIndexBeside
+
+/-! ### An index every constructor fixes to a field of its own
+
+Lean promotes such an index to a parameter, `V.rec : {a : Nat} → {motive :
+V a → Sort u} → …`; the encoding keeps it an index (its own inductives are
+declared with `inductive.autoPromoteIndices` off, which they once were not, and
+the block failed to elaborate), so the eliminators are not Lean's. -/
+
+namespace PromotableIndex
+mumi_spec (xfail := [rec, recOn, casesOn, sizeOf])
+mutual
+inductive V : Nat → Type where
+  | base (n : Nat) : V n
+def f : (n : Nat) → V n → Type
+  | _, .base n => Fin n
+end
+
+example : f 2 (V.base 2) = Fin 2 := rfl
+end PromotableIndex
+
+-- a proposition at a copy indexed by an earlier index: its recursion is built with the data's,
+-- which takes one index at a nesting
+reject_ir "a proposition indexed by" in
+mutual
+inductive V : Nat → Type where
+  | base (n : Nat) : V n
+  | up (n : Nat) (v : V (n + 1)) : V n
+inductive P : (n : Nat) → List (V n) → Prop where
+  | mk (n : Nat) (v : V n) : P n [v]
+def f : (n : Nat) → V n → Type
+  | _, .base n => Fin n
+  | _, .up n v => f (n + 1) v
+end
+
 -- a clause reads the index through decoders, as any index of carrier type: not `l.length`
 reject_ir "only through their decoders" in
 mutual

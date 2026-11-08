@@ -412,6 +412,66 @@ def h : (l : List A) → (b : B l) → g l b → Type
 end
 end NestedIndexDecoderLater
 
+-- at a copy indexed by an earlier index
+namespace NestedIndexAtIndex
+mumi_spec
+mutual
+inductive V : Nat → Type where
+  | base (n : Nat) : V n
+  | up (n : Nat) (v : V (n + 1)) : V n
+inductive B : (n : Nat) → List (V n) → Type where
+  | mk (n : Nat) (v : V n) : B n [v]
+  | two (n : Nat) (v w : V n) (b : B n [v]) : B n [v, w]
+def f : (n : Nat) → V n → Type
+  | _, .base n => Fin n
+  | _, .up n v => f (n + 1) v
+def g : (n : Nat) → (l : List (V n)) → B n l → Type
+  | _, _, .mk n v => f n v
+  | _, _, .two n v w b => g n [v] b × f n w
+end
+end NestedIndexAtIndex
+
+namespace NestedIndexAtIndexField
+mumi_spec (simp := [B.rec_cons])
+mutual
+inductive V : Nat → Type where
+  | base (n : Nat) : V n
+  | up (n : Nat) (v : V (n + 1)) : V n
+inductive B : (n : Nat) → List (V n) → Type where
+  | nil (n : Nat) : B n []
+  | cons (n : Nat) (v : V n) (t : List (V n)) (b : B n t) : B n (v :: t)
+def f : (n : Nat) → V n → Type
+  | _, .base n => Fin n
+  | _, .up n v => f (n + 1) v
+end
+end NestedIndexAtIndexField
+
+namespace NestedIndexAtIndexBeside
+mumi_spec (simp := [V.rec_many, V.casesOn_many])
+mutual
+inductive V : Nat → Type where
+  | base (n : Nat) : V n
+  | many (n : Nat) (vs : List (V n)) : V n
+inductive B : (n : Nat) → List (V n) → Type where
+  | mk (n : Nat) (v : V n) : B n [v]
+def f : (n : Nat) → V n → Type
+  | _, .base n => Fin n
+  | _, .many n vs => Unit
+end
+end NestedIndexAtIndexBeside
+
+-- an index every constructor fixes to a field: Lean promotes it to a parameter, the encoding
+-- does not (`IRFamily`); its `Good` was once promoted, and the block failed here
+namespace PromotableIndex
+mumi_spec (xfail := [rec, recOn, casesOn, sizeOf])
+mutual
+inductive V : Nat → Type where
+  | base (n : Nat) : V n
+def f : (n : Nat) → V n → Type
+  | _, .base n => Fin n
+end
+end PromotableIndex
+
 -- a decoder binds the indices of its carrier, in order, just before it
 reject_ir "bound in order just before it" in
 mutual

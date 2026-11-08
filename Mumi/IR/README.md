@@ -400,12 +400,17 @@ Current restrictions are explicit:
   the point `a :: l` of the fibre, so the case split computes at the
   constructor. Every rule is `rfl` but at a constructor with a nested field,
   where its hypothesis there is `U.rec_i`'s and it holds by `simp`, as for any
-  nested field. Not yet: a nested occurrence under binders (`(f : Nat → List
-  U)`), in an indexed family (`Vector U n`); a carrier indexed by a nesting at
-  a field or an index;
-  and `induction` (as for Lean's own nested inductives, `induction …
-  using U.rec` with every motive); each of these is refused with a message
-  saying so.
+  nested field. The nesting may name an earlier index of the carrier (`B : (n :
+  Nat) → List (V n) → Type`): its copy is indexed by it, and `B n l` is the
+  member over it at `ofOrig l` all the same. Not yet: a nested occurrence under
+  binders (`(f : Nat → List U)`), in an indexed family (`Vector U n`); a
+  proposition indexed by a nesting naming an earlier index (`P : (n : Nat) →
+  List (V n) → Prop`), whose recursion is built with the data's, which takes one
+  index at a nesting; and `induction` (as for Lean's own nested inductives,
+  `induction … using U.rec` with every motive); each of these is refused with a
+  message saying so. An index every constructor fixes to a field of its own
+  (`V : Nat → Type` with `base (n : Nat) : V n` alone), which Lean promotes to a
+  parameter, stays an index here, so the eliminators are not Lean's.
 - Shared parameters must be typed and repeated identically on all
   declarations, bound as the author wishes: explicit, implicit
   (`inductive U {α : Type}`, which a carrier is then written without inside
