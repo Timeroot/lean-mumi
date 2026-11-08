@@ -311,6 +311,40 @@ def f : A → Type
 end
 end NestedIndexPad
 
+-- with a nested field beside it: the copy a field is of is over the fibre of its `ofOrig` too,
+-- and the rule at `A.many` holds by `simp`, as at any constructor with a nested field
+namespace NestedIndexBeside
+mumi_spec (simp := [A.rec_many, A.casesOn_many])
+mutual
+inductive A : Type 1 where
+  | nil : A
+  | many (as : List A) : A
+inductive B : List A → Type 1 where
+  | mk (a : A) : B [a]
+def f : A → Type
+  | .nil => Nat
+  | .many as => Unit
+end
+end NestedIndexBeside
+
+-- a nested field in such a carrier's own constructor: in `B.cons`'s case the field `l` is read
+-- off the point of the fibre, `a :: l`, so the case split computes there; the recursion's rule
+-- holds by `simp`, its hypothesis at `l` being `rec_1`'s
+namespace NestedIndexField
+mumi_spec (simp := [B.rec_cons])
+mutual
+inductive A : Type 1 where
+  | nil : A
+inductive B : List A → Type 1 where
+  | nil : B []
+  | cons (a : A) (l : List A) (b : B l) : B (a :: l)
+def f : A → Type
+  | .nil => Nat
+end
+
+example (a : A) : B.casesOn (motive_2 := fun _ _ => Nat) (B.cons a [] B.nil) 0 (fun _ _ _ => 1) = 1 := rfl
+end NestedIndexField
+
 -- a decoder binds the indices of its carrier, in order, just before it
 reject_ir "bound in order just before it" in
 mutual

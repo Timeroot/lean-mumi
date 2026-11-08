@@ -312,17 +312,41 @@ def f : A → Type
 end
 end NestedIndexPad
 
--- not yet: a nested field in such a carrier's constructor, or a decoder of it
-reject_ir "a nested field in a constructor of `B`" in
+-- with a nested field beside it: the copy a field is of is over the fibre of its `ofOrig` too,
+-- and the rule at `A.many` holds by `simp`, as at any constructor with a nested field
+namespace NestedIndexBeside
+mumi_spec (simp := [A.rec_many, A.casesOn_many])
+mutual
+inductive A : Type where
+  | nil : A
+  | many (as : List A) : A
+inductive B : List A → Type where
+  | mk (a : A) : B [a]
+def f : A → Type
+  | .nil => Nat
+  | .many as => Unit
+end
+end NestedIndexBeside
+
+-- a nested field in such a carrier's own constructor: in `B.cons`'s case the field `l` is read
+-- off the point of the fibre, `a :: l`, so the case split computes there; the recursion's rule
+-- holds by `simp`, its hypothesis at `l` being `rec_1`'s
+namespace NestedIndexField
+mumi_spec (simp := [B.rec_cons])
 mutual
 inductive A : Type where
   | nil : A
 inductive B : List A → Type where
-  | mk (l : List A) : B l
+  | nil : B []
+  | cons (a : A) (l : List A) (b : B l) : B (a :: l)
 def f : A → Type
   | .nil => Nat
 end
 
+example (a : A) : B.casesOn (motive_2 := fun _ _ => Nat) (B.cons a [] B.nil) 0 (fun _ _ _ => 1) = 1 := rfl
+end NestedIndexField
+
+-- not yet: a decoder of such a carrier
 reject_ir "a decoder of `B`" in
 mutual
 inductive A : Type where

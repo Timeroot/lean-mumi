@@ -92,6 +92,27 @@ is at `l`.  At a constructor the indices agree and it is the value itself. -/
   match i, e, t', h with
   | _, rfl, _, HEq.rfl => x
 
+/-- `alongIdx` moves a value and changes nothing else about it. -/
+theorem alongIdx_heq {I : Sort u} {F : I → Sort v} (motive : (i : I) → F i → Sort w)
+    {i j : I} (e : i = j) {t' : F i} {t : F j} (h : HEq t' t) (x : motive i t') :
+    HEq (alongIdx motive e h x) x := by
+  subst e
+  cases h
+  rfl
+
+/-- A function at equal arguments. -/
+theorem heq_app {α : Sort u} {β : α → Sort v} (g : (a : α) → β a) {a b : α} (h : a = b) :
+    HEq (g a) (g b) := by
+  subst h
+  rfl
+
+/-- A function over a fibre, `(l : L) → R l → P l`, at equal points of it: what the recursion
+over a carrier indexed by a nested application is at `l` and at `toOrig (ofOrig l)`. -/
+theorem fibre_heq {L : Sort u} {R : L → Prop} {P : (l : L) → R l → Sort v} (g : (l : L) → (e : R l) → P l e)
+    {l₁ l₂ : L} (h : l₁ = l₂) (e₁ : R l₁) (e₂ : R l₂) : HEq (g l₁ e₁) (g l₂ e₂) := by
+  subst h
+  rfl
+
 /-- A motive's value at the universe `imax b a` of a motive quantifying over a type in `Sort b`:
 at the written universe the recursion over a carrier indexed by a nested application is stated
 over the fibre of `ofOrig`, a motive quantifying over the original, and every other motive of
