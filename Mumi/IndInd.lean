@@ -1202,26 +1202,53 @@ def Block.transportBuilt (b : Block) (i : Nat) (a : AltFields)
     for h : k in *...qs.size do
       out := out.set! qs[k] (b.sMk a.built[k]!.mem (argsAt k vs) vs[k]! hs[k]!)
     return out
+  -- a deleted proof index the constructor built, stated at a built data index,
+  -- moves with it: it is bound afresh at every stage, any proof there being the
+  -- constructor's by proof irrelevance, and is the alternative's own at the end
+  let dropped := b.members[i]!.dropped
+  let pslots := (Array.range dropped.size).filter fun q =>
+    b.dropAtProp i dropped[q]! && (deletedField? a.kinds dropped[q]!).isNone
+  let dtys ← b.dropTys i (a.cIdxs.extract 0 b.numParams)
+  let withProofs (vs : Array Expr) (k : Array Expr → Array Expr → Array Expr → MetaM Expr) :
+      MetaM Expr := do
+    let rec go (z : Nat) (cs ms acc : Array Expr) : MetaM Expr := do
+      if h : z < pslots.size then
+        let q := pslots[z]
+        let slot := b.numParams + dropped[q]!
+        let kept := b.keptIdxs i (cs.extract b.numParams cs.size)
+        let before := (dropped.extract 0 q).map (cs[b.numParams + ·]!)
+        withLocalDeclD `p (dtys[q]!.beta (kept ++ before)) fun p =>
+          go (z + 1) (cs.set! slot p) (ms.set! dropped[q]! p) (acc.push p)
+      else k cs ms acc
+    go 0 (cIdxsAt vs) (b.idxArgs a.realIdxs) #[]
+  let mIdxsOver (ms vs hs : Array Expr) : Array Expr := Id.run do
+    let mut out := ms
+    for h : k in *...qs.size do
+      out := out.set! qs[k] (b.sMk a.built[k]!.mem (argsAt k vs) vs[k]! hs[k]!)
+    return out
   -- run `k` under a well-formedness for each built value and one for the term,
   -- all of them stated at the values handed in
-  let withHalves (vs : Array Expr) (k : Array Expr → Expr → MetaM Expr) : MetaM Expr := do
-    let decls : Array (Name × (Array Expr → MetaM Expr)) :=
-      (Array.range qs.size).map fun z =>
-        (`h, fun _ => pure (mkApp (b.wfApp a.built[z]!.mem (argsAt z vs)) vs[z]!))
-    withLocalDeclsD decls fun hs =>
-      withLocalDeclD `w (mkApp (b.wfApp i (cIdxsAt vs)) a.head) fun w => k hs w
-  let mut term ← withHalves pres fun hs w => do
-    mkLambdaFVars (hs ++ #[w]) (← core (mIdxsAt pres hs) (cIdxsAt pres) w)
+  let withHalves (vs : Array Expr) (k : Array Expr → Array Expr → Array Expr → Array Expr → MetaM Expr) :
+      MetaM Expr :=
+    withProofs vs fun cs ms pp => do
+      let decls : Array (Name × (Array Expr → MetaM Expr)) :=
+        (Array.range qs.size).map fun z =>
+          (`h, fun _ => pure (mkApp (b.wfApp a.built[z]!.mem (argsAt z vs)) vs[z]!))
+      withLocalDeclsD decls fun hs =>
+        withLocalDeclD `w (mkApp (b.wfApp i cs) a.head) fun w => k pp (mIdxsOver ms vs hs) cs (hs.push w)
+  let mut term ← withHalves pres fun pp ms cs hw => do
+    mkLambdaFVars (pp ++ hw) (← core ms cs hw.back!)
   for k in *...qs.size do
     let bi := a.built[k]!
     let before := dels.extract 0 k ++ pres.extract k pres.size
     let mot ← withLocalDeclD `v (b.preApp bi.mem (argsAt k before)) fun v => do
       let vs := (dels.extract 0 k).push v ++ pres.extract (k + 1) pres.size
-      mkLambdaFVars #[v] (← withHalves vs fun hs w => do
-        mkForallFVars (hs ++ #[w]) (← goal (mIdxsAt vs hs) (cIdxsAt vs) w))
+      mkLambdaFVars #[v] (← withHalves vs fun pp ms cs hw => do
+        mkForallFVars (pp ++ hw) (← goal ms cs hw.back!))
     term ← mkEqNDRec mot term (projConj a.conjs a.wc bi.conj)
   let proofs := a.built.map fun bi => b.sProp bi.mem bi.args bi.del
-  return mkAppN term (proofs ++ #[a.wc])
+  let own := pslots.map fun q => a.cIdxs[b.numParams + dropped[q]!]!
+  return mkAppN term (own ++ proofs ++ #[a.wc])
 
 /-- `withLocalDeclsD`, but the binders come out implicit. -/
 def withImplicits {α} [Inhabited α] (decls : Array (Name × (Array Expr → TermElabM Expr)))
@@ -1760,12 +1787,9 @@ def checkDropped (b : Block) : TermElabM Unit := owning do
           -- a proof is as good an index as any: the proposition has a pre-type
           -- of its own, declared before `X._wf`, so `Tm._wf` can be stated at an
           -- `Ok._pre` like any other deleted index
-          let some _ ← b.withRecTarget? ty fun ys j _ => do
-              unless ys.isEmpty do
-                throwError "The index `{idxs[p]!}` of `{m.name}` binds arguments before \
-                  reaching a member of the block, and the erasure has no pre-type to state \
-                  it at:{indentExpr ty}"
-              return j
+          -- one that binds arguments first, `Nat → Ctx`, is stated at the
+          -- function into the pre-type, as a recursive field of that type is
+          let some _ ← b.withRecTarget? ty fun _ j _ => return j
             | throwError "The index `{idxs[p]!}` of `{m.name}` mentions the block without \
                 being a member's type, so the erasure has no pre-type to state it \
                 at:{indentExpr ty}"
@@ -1835,9 +1859,11 @@ partial def reachableIh (b : Block) (c : CtorSpec) (kinds : Array FieldKind) (xs
   unless args.size == ks.size do
     throwError "`{c.name}` recurses under the index{indentExpr e}\nin which `{n}` is not \
       fully applied"
+  -- what the built constructor recurses at is reached the same way, through
+  -- the fields of the constructor that built it: `.ext Γ (f n)` through `f`
   for z in *...ks.size do
     if let .recur _ := ks[z]! then
-      reachableIh b cs ks args (← forallTelescope (← inferType args[z]!) fun ys _ =>
+      reachableIh b c kinds xs (← forallTelescope (← inferType args[z]!) fun ys _ =>
         pure (mkAppN args[z]! ys))
 
 /--
@@ -2252,7 +2278,9 @@ where
         let a := idxArgs[p]!
         match (Array.range xs.size).find? (a == xs[·]!) with
         | none =>
-          if b.dropAtProp i p then throwBuiltProof b i c p a
+          -- a built proof needs no equation to the alternative's: any two
+          -- proofs of the index's proposition are one by proof irrelevance
+          if b.dropAtProp i p then continue
           statableIdx b c kinds xs a a
           built := built.push p
         | some k =>
@@ -5072,13 +5100,15 @@ partial def valueIh (b : Block) (recAuxName : Nat → Name) (lvl : Level)
     (ps motives minors : Array Expr) (v : Expr)
     (answer : Nat → Array Expr → Expr → Expr → Expr → MetaM Expr :=
       fun _ _ _ _ e => pure e) : MetaM Expr := do
-  let r? ← b.withRecTarget? (← inferType v) fun _ mm args => do
+  -- a value under binders, `f : Nat → Ctx`, is recursed at under them
+  let r? ← b.withRecTarget? (← inferType v) fun ys mm args => do
+    let v := mkAppN v ys
     let dihs ← (b.ihDrops mm (b.dropArgs mm args)).mapM
       (valueIh b recAuxName lvl ps motives minors · answer)
     let vargs ← b.valArgs mm args
     let p := b.sVal mm vargs v
     let wf := b.sProp mm vargs v
-    answer mm (b.idxArgs args) p wf <| mkAppN (mkConst (recAuxName mm) (lvl :: b.lvls))
+    mkLambdaFVars ys <| ← answer mm (b.idxArgs args) p wf <| mkAppN (mkConst (recAuxName mm) (lvl :: b.lvls))
       (ps ++ motives ++ minors ++ b.idxArgs args ++ dihs ++ #[p, wf])
   let some e := r?
     | throwError "Not a value of a member of the block:{indentExpr v}"
@@ -5499,12 +5529,13 @@ def emitGrandRecs (b : Block) (docCtx : LocalContext × LocalInstances) (lp : Na
         -- A deleted index is handed one of these, since the pre-term the
         -- recursion runs on does not have the index in it to recurse at
         let ihTypeAt (v : Expr) : MetaM Expr := do
-          let r? ← b.withRecTarget? (← inferType v) fun _ mm args => do
+          let r? ← b.withRecTarget? (← inferType v) fun ys mm args => do
+            let v := mkAppN v ys
             let mIdxs := b.idxArgs args
             unless bundled do
-              return mkAppN motives[mpos mm]! (mIdxs ++ #[v])
+              return ← mkForallFVars ys (mkAppN motives[mpos mm]! (mIdxs ++ #[v]))
             let vargs ← b.valArgs mm (ps ++ mIdxs)
-            bundleType mm mIdxs vargs (b.sVal mm vargs v) (b.sProp mm vargs v)
+            mkForallFVars ys (← bundleType mm mIdxs vargs (b.sVal mm vargs v) (b.sProp mm vargs v))
           let some ty := r?
             | throwError "Not a value of a member of the block:{indentExpr v}"
           return ty
@@ -7242,8 +7273,8 @@ def emit (p : Plan) : TermElabM Unit := do
         fun motives minors => do
       -- what the recursion promises at a real value of a member's type
       let ihTypeAt (v : Expr) : MetaM Expr := do
-        let r? ← b.withRecTarget? (← inferType v) fun _ mm args =>
-          pure (mkAppN motives[dpos[mm]!]! (b.idxArgs args ++ #[v]))
+        let r? ← b.withRecTarget? (← inferType v) fun ys mm args =>
+          mkForallFVars ys (mkAppN motives[dpos[mm]!]! (b.idxArgs args ++ #[mkAppN v ys]))
         let some ty := r?
           | throwError "Not a value of a member of the block:{indentExpr v}"
         return ty

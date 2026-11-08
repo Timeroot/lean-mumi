@@ -1008,21 +1008,17 @@ end Derive
 
 /-! ## 13. An index that binds before it reaches the block
 
-The erasure deletes a block-typed index by replacing it with its pre-type, so
-the index has to *be* a member applied to arguments.  `Nat → Ctx` is not one: it
-binds an argument first, and there is no pre-type to state the whole of it at.
+The erasure deletes a block-typed index by replacing it with its pre-type.
+`Nat → Ctx` binds an argument first, and is stated at `Nat → Ctx._pre`, its
+well-formedness the pointwise `∀ n, Ctx._wf (f n)`, as a recursive field of that
+type is.  The recursion hands the index a hypothesis under the same binder,
+`∀ n, motive_1 (f n)`.
 
-The erasure is only needed for a block whose members are genuinely simultaneous.
-`Ctx` does not mention `Ty`, so this block separates and Lean reads the two
-declarations in turn, which puts the index out of the erasure's reach entirely.
+`Ctx` does not mention `Ty` in the first block, so it separates and Lean reads
+the two declarations in turn; with the back-edge it is genuinely simultaneous,
+and goes through the erasure.
 
-Add the back-edge and the rejection is there again.  Nothing about the kernel
-rules it out: the erased index would be `Nat → Ctx._pre` and its well-formedness
-the pointwise `∀ n, Ctx._wf (f n)`, both perfectly statable.  There is simply no
-case for it in the erasure, and a recursion over such a block would want a table
-indexed by a function.
-
-*Verdict: works when the block separates, rejected when it does not.* -/
+*Verdict: works either way.* -/
 
 namespace FunIndex
 
@@ -1038,11 +1034,7 @@ example (f : Nat → Ctx) (t : Ty f) : True := by
   cases t with
   | mk => trivial
 
-/--
-error: The index `a✝¹` of `MumiTests.Demo.FunIndex.TyC` binds arguments before reaching a member of the block, and the erasure has no pre-type to state it at:
-  Nat → CtxC
--/
-#guard_msgs in
+mumi_spec
 mutual
 inductive CtxC : Type where
   | nil : CtxC
@@ -1050,6 +1042,13 @@ inductive CtxC : Type where
 inductive TyC : (Nat → CtxC) → Type where
   | mk (f : Nat → CtxC) : TyC f
 end
+
+/-- How many `snoc`s, read through the first of each function's values. -/
+def depthC : CtxC → Nat :=
+  CtxC.rec (motive_1 := fun _ => Nat) (motive_2 := fun _ _ => Unit)
+    0 (fun _ _ ih _ => ih 0 + 1) (fun _ _ => ())
+
+example : depthC (.snoc (fun _ => .nil) (.mk _)) = 1 := rfl
 
 end FunIndex
 

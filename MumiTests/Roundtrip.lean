@@ -355,7 +355,7 @@ noncomputable def toCopy : RecWFTree → Copy.RecWFTree :=
     (motive_2 := fun _ => Copy.WFTree Copy.RecWFTree)
     (motive_3 := fun _ => Copy.Tree Copy.RecWFTree)
     (motive_4 := fun _ ih _ => Copy.Tree.WF Copy.RecWFTree ih)
-    (motive_5 := fun _ l ih _ => Copy.Tree.WFWith Copy.RecWFTree ih l)
+    (motive_5 := fun _ ih l _ => Copy.Tree.WFWith Copy.RecWFTree ih l)
     (fun _ ih => .mk ih)
     (fun _ _ ih hih => .mk ih hih)
     .empty

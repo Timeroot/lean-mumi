@@ -203,10 +203,9 @@ Its restrictions, beyond the general ones below:
   through decoders, so `(h : x = y)` for fields `x y : A` is rejected.
 - An index argument of carrier type is a field, a field applied to its own
   binders, or a constructor application (written `Ctx.ext Γ A` or `.ext Γ A`).
-  One universe up, a constructor application whose argument is a function
-  field applied to a binder, `Ty (.ext Γ (f n))`, is not deleted by the
-  erasure underneath and is rejected by it; at the written universe nothing is
-  erased and it goes through.  A constructor nested inside another in an
+  A constructor application whose argument is a function field applied to a
+  binder, `Ty (.ext Γ (f n))`, goes through in both modes; one universe up the
+  erasure underneath reaches its hypothesis through `f`, under `n`.  A constructor nested inside another in an
   index term, `E (A.cons (A.cons …) …) …`, goes through in both modes.  One
   universe up its decode reduces and every equation is `rfl`.  At the written
   universe the decode of a nested node does not reduce: the lower view names each nested application by a hidden raw field

@@ -3885,27 +3885,6 @@ Every one of these is rejected with an explanation of what erasure could not do,
 rather than lowered wrongly.  Each is a cycle, so separating is not open either.
 -/
 
--- a proof index a constructor *builds* rather than takes as a field.  Taking one
--- is the `PropIndex` case above; building one leaves the alternative with a
--- proof it cannot relate to the one the constructor wrote, since the equation
--- that does that job for every other built index cannot be stated about proofs
-/--
-error: The resulting type of `Tm16.top` builds the index
-  Ok16.nil
-which is a proof, at index 2 of `Tm16`.  Erasure deletes an index at one of the block's propositions and hands it back to the well-formedness, where proof irrelevance leaves nothing to say which proof it was, so a constructor has to take that index as a field rather than build it
--/
-#guard_msgs in
-mutual
-inductive Ctx16 : Type where
-  | nil  : Ctx16
-  | snoc : (Γ : Ctx16) → Ok16 Γ → Ctx16
-inductive Ok16 : Ctx16 → Prop where
-  | nil : Ok16 Ctx16.nil
-inductive Tm16 : (Γ : Ctx16) → Ok16 Γ → Type where
-  | top : Tm16 Ctx16.nil Ok16.nil
-  | var : (Γ : Ctx16) → (h : Ok16 Γ) → Tm16 Γ h
-end
-
 -- induction-induction through `Prop` twice over.  Erasure buys the one crossing
 -- from data to `Prop`, and the propositions it lands on are subject to the same
 -- arity rule the whole exercise is here to get around -- but only if they are
@@ -6685,3 +6664,61 @@ def len {s : CS} (Γ : C s) : Nat :=
 example : len (.ext _ (.ext _ .nil ⟨Nat⟩ (.U _ .nil)) ⟨Nat⟩ (.U _ _)) = 2 := rfl
 
 end PadSorts
+
+/-! ## A proof index built rather than taken
+
+`Tm16.top` concludes at `Ok16.nil`, a proof index of its own making.  Erasure
+deletes the index, and the alternative is handed whatever proof it was called
+at; that is `Ok16.nil` by proof irrelevance, so it is carried along the
+equation for the data index `Ctx16.nil` it is stated at, and needs none of its
+own. -/
+
+namespace BuiltProof
+
+mumi_spec
+mutual
+inductive Ctx16 : Type where
+  | nil  : Ctx16
+  | snoc : (Γ : Ctx16) → Ok16 Γ → Ctx16
+inductive Ok16 : Ctx16 → Prop where
+  | nil : Ok16 Ctx16.nil
+inductive Tm16 : (Γ : Ctx16) → Ok16 Γ → Type where
+  | top : Tm16 Ctx16.nil Ok16.nil
+  | var : (Γ : Ctx16) → (h : Ok16 Γ) → Tm16 Γ h
+end
+
+/-- Which constructor, by the recursor. -/
+def isTop {Γ : Ctx16} {h : Ok16 Γ} (t : Tm16 Γ h) : Bool :=
+  Tm16.rec (motive_1 := fun _ => Unit) (motive_2 := fun _ _ _ => True) (motive_3 := fun _ _ _ => Bool)
+    () (fun _ _ _ _ => ()) trivial true (fun _ _ _ _ => false) t
+
+example : isTop Tm16.top = true := rfl
+example (h : Ok16 .nil) : isTop (Tm16.var .nil h) = false := rfl
+
+end BuiltProof
+
+/-! ## A built index reached through a function field
+
+`Ty.many`'s field `g` is at the index `.ext Γ (f n)`, which the erasure deletes;
+the hypothesis there is the minor of `ext` at `f n`'s, under `n`. -/
+
+namespace UnderBinder
+
+mumi_spec
+mutual
+inductive Ctx : Type where
+  | nil : Ctx
+  | ext (Γ : Ctx) (A : Ty Γ) : Ctx
+inductive Ty : (Γ : Ctx) → Type where
+  | base (Γ : Ctx) : Ty Γ
+  | many (Γ : Ctx) (f : Nat → Ty Γ) (g : (n : Nat) → Ty (.ext Γ (f n))) : Ty Γ
+end
+
+/-- How many `ext`s, through the first of every family. -/
+def len : Ctx → Nat :=
+  Ctx.rec (motive_1 := fun _ => Nat) (motive_2 := fun _ _ => Nat)
+    0 (fun _ _ ih _ => ih + 1) (fun _ _ => 0) (fun _ _ _ _ _ ihg => ihg 0)
+
+example : len (.ext .nil (.base .nil)) = 1 := rfl
+
+end UnderBinder

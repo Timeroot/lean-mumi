@@ -256,21 +256,6 @@ def f : A → Type
   | .mk x y h => Nat
 end
 
--- an index built out of a function field applied to a binder is one the
--- erasure underneath cannot delete
-reject_ir "recurses under the index" in
-mutual
-inductive Ctx : Type where
-  | nil : Ctx
-  | ext (Γ : Ctx) (A : Ty Γ) : Ctx
-inductive Ty : (Γ : Ctx) → Type where
-  | base (Γ : Ctx) : Ty Γ
-  | many (Γ : Ctx) (f : Nat → Ty Γ) (g : (n : Nat) → Ty (.ext Γ (f n))) : Ty Γ
-def El : (Γ : Ctx) → Ty Γ → Type
-  | _, .base Γ => Nat
-  | _, .many Γ f g => (n : Nat) → El (.ext Γ (f n)) (g n)
-end
-
 end Rejected
 
 /-! ## Constructors nested inside constructors in index terms
@@ -311,3 +296,28 @@ example (Γ : Ctx) (A : Ty Γ) (B : Ty (.ext Γ A)) (f : Nat → Ty (.ext (.ext 
 #eval depth (.ext (.ext (.ext .nil (.U .nil)) (.U _)) (.shift .nil (.U .nil) (.U _) fun _ => .U _))
 
 end NestedU
+
+/-! ## An index built out of a function field applied to a binder
+
+`Ty.many`'s field `g` sits at `Ty (.ext Γ (f n))`: the erasure underneath deletes
+that index and reaches the hypothesis it wants there through `f`, under `n`. -/
+
+namespace UnderBinderU
+
+mumi_spec
+mutual
+inductive Ctx : Type where
+  | nil : Ctx
+  | ext (Γ : Ctx) (A : Ty Γ) : Ctx
+inductive Ty : (Γ : Ctx) → Type where
+  | base (Γ : Ctx) : Ty Γ
+  | many (Γ : Ctx) (f : Nat → Ty Γ) (g : (n : Nat) → Ty (.ext Γ (f n))) : Ty Γ
+def El : (Γ : Ctx) → Ty Γ → Type
+  | _, .base Γ => Nat
+  | _, .many Γ f g => (n : Nat) → El (.ext Γ (f n)) (g n)
+end
+
+example (Γ : Ctx) (f : Nat → Ty Γ) (g : (n : Nat) → Ty (.ext Γ (f n))) :
+    El Γ (.many Γ f g) = ((n : Nat) → El (.ext Γ (f n)) (g n)) := rfl
+
+end UnderBinderU
