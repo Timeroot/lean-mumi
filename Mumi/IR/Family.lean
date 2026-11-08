@@ -1225,6 +1225,16 @@ private def typeAt (b : Block) (i : Nat) (idx : Array String) : String :=
   let m := b.members[i]!
   if b.params.isEmpty && idx.isEmpty then m.name.toString else withParams b ("@" ++ m.name.toString) idx
 
+/-- The members in the order their constructors are declared: a nesting's copies
+first, whose constructors name no other constructor and may be named by a written
+member's -- `Good.nil : Good []` at the copy's `nil` -- and the rest as written. -/
+private def ctorOrder (b : Block) : Array Nat :=
+  let isCopy (k : Nat) : Bool :=
+    match b.members[k]!.name with
+    | .str _ s => s.startsWith "nested_"
+    | _ => false
+  (Array.range b.members.size).filter isCopy ++ (Array.range b.members.size).filter (!isCopy ·)
+
 /-- Members and decoders in an order every arity and signature can be declared in. -/
 private def declarationOrder (b : Block) : CommandElabM (Array (Sum Nat Nat)) := do
   let n := b.members.size
@@ -1435,7 +1445,8 @@ private def emitPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandElabM 
       let idx ← d.idx.mapM fieldDecl
       let node := if b.wf then "_ir_self.1.1." else "_ir_self.1."
       emit (d.doc ++ "@[reducible] def " ++ d.name.toString ++ " " ++ (← decParamsDecl d) ++ " " ++ join idx ++ " : " ++ (← decoderTail d) ++ " := fun _ir_self => " ++ node ++ outField j)
-  for i in [:b.members.size] do
+  -- a proposition's constructors after the data's, whose constructors they may name
+  for i in ctorOrder b do
     let m := b.members[i]!
     for ci in [:m.ctors.size] do
       let c := m.ctors[ci]!
@@ -2881,7 +2892,7 @@ private def emitLowerPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandE
       emitDefL (d.doc ++ "@[reducible] ") (d.name.toString ++ " " ++ (← decParamsDecl d) ++ " " ++ join idx ++ " : " ++ (← decoderTail d) ++ " := fun _ir_self => " ++ par (app (pubSemName m) (anonArgs b ++ d.idx.map (·.name.toString) ++ #["_ir_self"])) ++ "." ++ outField j)
   -- the semantics of each public constructor application, at variables
   let mut pubsems : Array String := #[]
-  for k in [:b.members.size] do
+  for k in ctorOrder b do
     let m := b.members[k]!
     for ci in [:m.ctors.size] do
       let c := m.ctors[ci]!
@@ -4047,6 +4058,40 @@ private def copyPattern (n : Nesting) (p : Syntax) : CommandElabM Syntax := do
   let some short := short? | throwErrorAt p "Expected a constructor of `{n.ind}` here"
   parseTerm (app ("." ++ short.toString) (← args.mapM text))
 
+/-- A term of a nested application, built out of `ind`'s constructors, as one of
+its copy: `[a]` as `.cons a .nil`.  What is no constructor of `ind` stays. -/
+private partial def copyTerm (ind : Name) (t : Syntax) : CommandElabM Syntax := do
+  let t' ← liftMacroM (expandMacros t)
+  let (h, args) := unapp t'
+  let short? : Option Name ← do
+    if h.isIdent then
+      match ← (try some <$> resolveGlobalConstNoOverload h catch _ => pure none) with
+      | some c => pure (if c.getPrefix == ind && ((← getEnv).find? c).any (·.isCtor) then
+          some (Name.mkSimple c.getString!) else none)
+      | none => pure none
+    else pure none
+  let some short := short? | return t
+  parseTerm (app ("(." ++ short.toString) (← args.mapM fun a => do text (← copyTerm ind a)) ++ ")")
+
+/-- `s` with every application of a held proposition `P` read at its copy: an
+argument at an index of a nested type, `P []`, built out of the copy's
+constructors. -/
+private partial def copyHeldArgs (held : Array (Name × Nat × Array (Nat × Name))) (s : Syntax) :
+    CommandElabM Syntax := do
+  let (h, args) := unapp s
+  if h.isIdent && !args.isEmpty then
+    if let some (_, np, pos) := held.find? (·.1 == h.getId) then
+      let mut args' := #[]
+      for k in [:args.size] do
+        let a ← copyHeldArgs held args[k]!
+        match pos.find? (·.1 + np == k) with
+        | some (_, ind) => args' := args'.push (← copyTerm ind a)
+        | none => args' := args'.push a
+      return ← parseTerm ("(" ++ app (← text h) (← args'.mapM text) ++ ")")
+  match s with
+  | .node info k xs => return .node info k (← xs.mapM (copyHeldArgs held))
+  | _ => return s
+
 /-- The block with its nested applications replaced by copies, and the copies
 declared as carriers of it, or `none` where there is no nested application. -/
 def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
@@ -4065,12 +4110,22 @@ def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
   let mut ctors : Array (Name × Name) := #[]
   -- a `Prop` member indexed by a nested application, where a block has no decoders to read it
   let mut heldProps : Array Name := #[]
+  -- and where each is indexed by one: past the explicit parameters, the index, the nesting
+  let mut heldAt : Array (Name × Nat × Array (Nat × Name)) := #[]
+  let nExplicit := (ps.filter (·.info == .default)).size
   for e in inductives do
     let (_, ty) ← signature e[1][2]
     let (idx, res) ← telescope ty
-    if (← carriersHere.get) && (unparen res).isOfKind ``Parser.Term.prop then
-      if ← idx.anyM (fun x => return (← nestedApp? members x.type paramNames).isSome) then
+    -- a data member so indexed would want an API of its own over the original
+    if (unparen res).isOfKind ``Parser.Term.prop then
+      let mut pos := #[]
+      for k in [:idx.size] do
+        if let some (ind, _) ← nestedApp? members idx[k]!.type paramNames then pos := pos.push (k, ind)
+      unless pos.isEmpty do
         heldProps := heldProps.push e[1][1][0].getId
+        heldAt := heldAt.push (e[1][1][0].getId, nExplicit, pos)
+  let elems ← if heldAt.isEmpty then pure elems else elems.mapM (copyHeldArgs heldAt)
+  let inductives := elems.filter (·[1].isOfKind ``Parser.Command.«inductive»)
   for e in inductives do
     let d := e[1]
     if heldProps.contains d[1][0].getId then continue
@@ -4097,7 +4152,7 @@ def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
     if heldProps.contains e[1][1][0].getId then continue
     for x in idx do
       if (← nestedApp? members x.type paramNames).isSome then
-        throwErrorAt x.type "IR prototype does not yet take a carrier indexed by a nested application, as `{e[1][1][0].getId}` by `{← text x.type}`"
+        throwErrorAt x.type "IR prototype does not yet take a data carrier indexed by a nested application, as `{e[1][1][0].getId}` by `{← text x.type}` (a proposition so indexed it does)"
   if ctors.isEmpty && decoders.isEmpty && heldProps.isEmpty then return none
   -- rewrite: names first, then the nested applications
   let mut out := #[]
@@ -4212,7 +4267,7 @@ original's, a hidden member the writer's, at its indices so read. -/
 private partial def heldReadBack (b : Block) (dn : Denested) (ns : Name) (ps : Array Expr) (e : Expr) : MetaM Expr := do
   let go := heldReadBack b dn ns ps
   match e with
-  | .app .. =>
+  | .app .. | .const .. =>
     let f := e.getAppFn
     let args := e.getAppArgs
     let .const n us := f | return mkAppN (← go f) (← args.mapM go)
@@ -4262,8 +4317,8 @@ private partial def publishHeldProps (b : Block) (dn : Denested) (ns : Name) (fi
     let raw := ns ++ hidden d
     let info ← getConstInfo raw
     unless first do
-      let (type, value) ← overOrig info.type #[] #[] fun news args _ => do
-        return (← mkForallFVars news (mkSort .zero),
+      let (type, value) ← overOrig info.type #[] #[] fun news args concl => do
+        return (← mkForallFVars news concl,
           ← mkLambdaFVars news (mkAppN (mkConst raw (info.levelParams.map mkLevelParam)) args))
       Lean.Elab.MultiuniverseInductive.addDef (ns ++ d) info.levelParams type value (compile := false) (hints := .abbrev)
       setReducibleAttribute (ns ++ d)
@@ -4276,7 +4331,13 @@ private partial def publishHeldProps (b : Block) (dn : Denested) (ns : Name) (fi
         let (type, value) ← overOrig ci.type #[] #[] fun news args concl => do
           return (← mkForallFVars news (← heldReadBack b dn ns (args.extract 0 np) concl),
             ← mkLambdaFVars news (mkAppN cst args))
-        Lean.addDecl (.thmDecl { name := ns ++ d ++ c.name, levelParams := ci.levelParams, type, value })
+        if m.prop then
+          Lean.addDecl (.thmDecl { name := ns ++ d ++ c.name, levelParams := ci.levelParams, type, value })
+        else
+          -- a data constructor is the copy's at `ofOrig`, unfolding to it
+          Lean.Elab.MultiuniverseInductive.addDef (ns ++ d ++ c.name) ci.levelParams type value
+            (hints := .abbrev)
+          setReducibleAttribute (ns ++ d ++ c.name)
 
 open Lean.Meta in
 /-- The public eliminators of a denested block with a `Prop` member.  Over the copies the block is

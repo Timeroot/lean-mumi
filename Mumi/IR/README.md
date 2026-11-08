@@ -198,7 +198,9 @@ Its restrictions, beyond the general ones below:
   Its equations take one pattern per index (`_` or a name) and one flat
   constructor pattern.
 - An index domain that mentions a carrier is that carrier applied outright to
-  its indices; `List Ctx` is not one.  Anything else about a value of carrier
+  its indices; `List Ctx` is not one, except for a proposition, which is
+  declared over the copy of the nesting and read back at `ofOrig`
+  (`Good : List Code → Prop`, its `Good []` at the copy's `nil`).  Anything else about a value of carrier
   type -- an index, a field, the value a decoder is about -- is read only
   through decoders, so `(h : x = y)` for fields `x y : A` is rejected.
 - An index argument of carrier type is a field, a field applied to its own

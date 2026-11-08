@@ -389,12 +389,16 @@ example : depth (.tup [.nat] []) = 1 := by simp only [depth, U.rec_tup]; rfl
 
 end TwoNested
 
--- a carrier indexed by a nested application would need its own API over the original
-/--
-error: IR prototype does not yet take a carrier indexed by a nested application, as `Good` by `List Code`
--/
-#guard_msgs in
-set_option mumi.mahlo false in
+/-! ## A proposition indexed by a nested application
+
+`Good : List Code → Prop` is declared over the copy of `List Code`, `_nested_Good`,
+its constructors' indices built out of the copy's constructors (`Good []` at the
+copy's `nil`), and the public `Good` is that read at `ofOrig`.  A data carrier
+so indexed is not taken yet (`IRFamily`). -/
+
+namespace NestedIndexU
+
+mumi_spec (simp := [Code.rec_list, Code.casesOn_list])
 mutual
 inductive Code : Type where
   | list (cs : List Code) (h : Good cs) : Code
@@ -403,3 +407,27 @@ inductive Good : List Code → Prop where
 def Den : Code → Type
   | .list cs h => Unit
 end
+
+example : Good [] := Good.nil
+example : Den (.list [] .nil) = Unit := rfl
+
+end NestedIndexU
+
+namespace NestedIndexL
+set_option mumi.mahlo true
+
+mumi_spec (simp := [Code.rec_list, Code.casesOn_list])
+mutual
+inductive Code : Type where
+  | list (cs : List Code) (h : Good cs) : Code
+inductive Good : List Code → Prop where
+  | nil : Good []
+def Den : Code → Type
+  | .list cs h => Unit
+end
+
+/-- info: 'NestedIndexL.Code.rec' depends on axioms: [IR.mahlo] -/
+#guard_msgs in
+#print axioms Code.rec
+
+end NestedIndexL
