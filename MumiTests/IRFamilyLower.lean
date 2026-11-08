@@ -345,6 +345,24 @@ end
 example (a : A) : B.casesOn (motive_2 := fun _ _ => Nat) (B.cons a [] B.nil) 0 (fun _ _ _ => 1) = 1 := rfl
 end NestedIndexField
 
+namespace NestedIndexDecoder
+mumi_spec
+mutual
+inductive A : Type 1 where
+  | nil : A
+  | arr (x y : A) : A
+inductive B : List A → Type 1 where
+  | mk (a : A) : B [a]
+  | two (a a' : A) (b : B [a]) : B [a, a']
+def f : A → Type
+  | .nil => Nat
+  | .arr x y => f x → f y
+def g : (l : List A) → B l → Type
+  | _, .mk a => f a
+  | _, .two a a' b => g [a] b × f a'
+end
+end NestedIndexDecoder
+
 -- a decoder binds the indices of its carrier, in order, just before it
 reject_ir "bound in order just before it" in
 mutual

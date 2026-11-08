@@ -346,8 +346,45 @@ end
 example (a : A) : B.casesOn (motive_2 := fun _ _ => Nat) (B.cons a [] B.nil) 0 (fun _ _ _ => 1) = 1 := rfl
 end NestedIndexField
 
--- not yet: a decoder of such a carrier
-reject_ir "a decoder of `B`" in
+-- a decoder of such a carrier: over the copy, `g l b` being it at `ofOrig l`, every equation `rfl`
+namespace NestedIndexDecoder
+mumi_spec
+mutual
+inductive A : Type where
+  | nil : A
+  | arr (x y : A) : A
+inductive B : List A → Type where
+  | mk (a : A) : B [a]
+  | two (a a' : A) (b : B [a]) : B [a, a']
+def f : A → Type
+  | .nil => Nat
+  | .arr x y => f x → f y
+def g : (l : List A) → B l → Type
+  | _, .mk a => f a
+  | _, .two a a' b => g [a] b × f a'
+end
+
+example (a : A) : g [a] (B.mk a) = f a := rfl
+end NestedIndexDecoder
+
+namespace NestedIndexDecoderField
+mumi_spec (simp := [B.rec_cons])
+mutual
+inductive A : Type where
+  | nil : A
+inductive B : List A → Type where
+  | nil : B []
+  | cons (a : A) (l : List A) (b : B l) : B (a :: l)
+def f : A → Type
+  | .nil => Nat
+def g : (l : List A) → B l → Type
+  | _, .nil => Unit
+  | _, .cons a l b => f a × g l b
+end
+end NestedIndexDecoderField
+
+-- not yet: a decoder whose clause names the index itself, which is the copy's inside
+reject_ir "whose clause names its index `l`" in
 mutual
 inductive A : Type where
   | nil : A
@@ -356,7 +393,7 @@ inductive B : List A → Type where
 def f : A → Type
   | .nil => Nat
 def g : (l : List A) → B l → Type
-  | _, .mk a => f a
+  | l, .mk a => Fin l.length
 end
 
 -- a decoder binds the indices of its carrier, in order, just before it

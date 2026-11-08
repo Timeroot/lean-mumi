@@ -3944,6 +3944,9 @@ structure Denested where
   /-- Each `Prop` member indexed by a nested application, declared as `_nested_P` over the copy; `P`
   is that at `ofOrig`. -/
   heldProps : Array Name := #[]
+  /-- Each decoder of a data member held over a copy, declared as `_nested_d` over the copy; `d` is
+  that at `ofOrig` of the nested indices. -/
+  heldDecoders : Array Name := #[]
   deriving Inhabited
 
 
@@ -4144,6 +4147,7 @@ private partial def copyHeldArgs (held : Array (Name × Nat × Array (Nat × Nam
   | .node info k xs => return .node info k (← xs.mapM (copyHeldArgs held))
   | _ => return s
 
+set_option maxHeartbeats 800000 in
 /-- The block with its nested applications replaced by copies, and the copies
 declared as carriers of it, or `none` where there is no nested application. -/
 def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
@@ -4180,6 +4184,7 @@ def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
   let mut ctors : Array (Name × Name) := #[]
   -- a `Prop` member indexed by a nested application, where a block has no decoders to read it
   let mut heldProps : Array Name := #[]
+  let mut heldDecoders : Array Name := #[]
   -- and where each is indexed by one: past the explicit parameters, the index, the nesting
   let mut heldAt : Array (Name × Nat × Array (Nat × Name)) := #[]
   -- of those, the data members
@@ -4193,7 +4198,7 @@ def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
       if let some (ind, _) ← nestedApp? members idx[k]!.type paramNames localNames then pos := pos.push (k, ind)
     unless pos.isEmpty do
       let name := e[1][1][0].getId
-      -- a data member so held: nothing decodes it yet
+      -- a data member so held: its decoders are over the copy too
       unless (unparen res).isOfKind ``Parser.Term.prop do
         for e' in elems do
           if e'[1].isOfKind ``Parser.Command.definition then
@@ -4201,7 +4206,20 @@ def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
             let (dbs, _) ← telescope dty
             if let some x := dbs.back? then
               if (unapp x.type).1.isIdent && (unapp x.type).1.getId == name then
-                throwErrorAt e'[1][1] "IR prototype does not yet take a decoder of `{name}`, a carrier indexed by a nested application"
+                heldDecoders := heldDecoders.push e'[1][1][0].getId
+                -- a call of it names the indices as `name` is applied to them
+                heldAt := heldAt.push (e'[1][1][0].getId, nExplicit, pos)
+                -- what a clause says of such an index itself would be said of the copy's
+                let nIdx := idx.size
+                for alt in e'[1][3][0][0][0].getArgs do
+                  let pats := alt[1][0].getSepArgs
+                  let before := nIdx - (pats.size - 1)
+                  for (k, _) in pos do
+                    if k < before then continue
+                    let some pat := pats[k - before]? | continue
+                    let pat := unparen pat
+                    if pat.isIdent && mentionsPrefix alt[3] pat.getId then
+                      throwErrorAt pat "IR prototype does not yet take a decoder of `{name}` whose clause names its index `{pat.getId}` at a nested application"
       heldProps := heldProps.push name
       heldAt := heldAt.push (name, nExplicit, pos)
       unless (unparen res).isOfKind ``Parser.Term.prop do heldData := heldData.push name
@@ -4231,7 +4249,7 @@ def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
   -- rewrite: names first, then the nested applications
   let mut out := #[]
   for e in elems do
-    let e := renameHidden ctors (decoders ++ heldProps) e
+    let e := renameHidden ctors (decoders ++ heldProps ++ heldDecoders) e
     -- the declared name itself
     let e := if e[1].isOfKind ``Parser.Command.«inductive» then
         let d := e[1]
@@ -4295,7 +4313,7 @@ def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
       | throwError "IR frontend generated an invalid copy:\n{src}"
     copies := copies.push stx
   return some { elems := out ++ copies, original := elems, nestings := (← table.get).map (·.2),
-                ctors, decoders := decoderNestings, heldProps }
+                ctors, decoders := decoderNestings, heldProps, heldDecoders }
 
 /-- The argument starting at `i` in `a` past blanks: a bracketed group or a run up to a blank or
 a closing bracket, with where it ends, or `none` where there is none there. -/
@@ -4384,6 +4402,8 @@ private def deCopy (b : Block) (dn : Denested) (s : String) : CommandElabM Strin
     s := replaceName s (m ++ hidden c).toString (m ++ c).toString
     s := replaceName s (hidden c).toString c.toString
   for (d, _) in dn.decoders do
+    s := replaceName s (hidden d).toString d.toString
+  for d in dn.heldDecoders do
     s := replaceName s (hidden d).toString d.toString
   for d in dn.heldProps do
     -- its constructors by the writer's names, which the published ones have
@@ -5323,15 +5343,35 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     let idxDecl ← d.idx.mapM fieldDecl
     emitDef (d.doc ++ "@[reducible] ") (dname.toString ++ " " ++ (← decParamsDecl d) ++ " " ++ join idxDecl ++ " : " ++ (← dc (← decoderTail d)) ++
       " := fun _ir_x => " ++ app ("@" ++ (hidden dname).toString) (dargs ++ didx ++ #[app ("@" ++ copyName i ++ ".ofOrig") (anonArgs b ++ didx ++ #["_ir_x"])]))
-  -- the decoders' equations at what changed: a hidden constructor, a copy's
+  -- the public decoders of a held member: at `ofOrig` of its nested indices
+  for dname in dn.heldDecoders do
+    let some d := b.decoders.find? (·.name == hidden dname) | continue
+    let held := heldAt d.target
+    -- what is said at the index itself would be said of the copy's
+    let m := b.members[d.target]!
+    for (p, _, _) in held do
+      let x := d.idx[p]!.name
+      -- a constructor's field of that name is the field
+      let clauseNames := (Array.range d.clauses.size).any fun ci =>
+        !(m.ctors[ci]!.fields.any (·.name == x)) && mentions d.clauses[ci]! #[x]
+      if mentions d.result #[x] || clauseNames then
+        throwError "IR prototype does not yet take a decoder of `{(heldName d.target).getD dname}` that names its index `{x}` at a nested application"
+    let dargs := d.params.map fun p => if p.anon then p.argText else p.name.toString
+    let mut didx := d.idx.map (·.name.toString)
+    for (p, i, _) in held do didx := didx.set! p (at_ (copyName i ++ ".ofOrig") #[didx[p]!])
+    let idxDecl ← d.idx.mapM fun x => do dc (← fieldDecl x)
+    emitDef (d.doc ++ "@[reducible] ") (dname.toString ++ " " ++ (← decParamsDecl d) ++ " " ++ join idxDecl ++ " : " ++
+      (← dc (← decoderTail d)) ++ " := fun _ir_x => " ++ app ("@" ++ (hidden dname).toString) (dargs ++ didx ++ #["_ir_x"]))
+  -- the decoders' equations at what changed: a hidden constructor, a copy's, a held member's
   for j in [:b.decoders.size] do
     let d := b.decoders[j]!
     let k := d.target
     let m := b.members[k]!
     let isCopy := (copyOf k).isSome
+    let isHeld := dn.heldDecoders.any (hidden · == d.name)
     for ci in [:m.ctors.size] do
       let c := m.ctors[ci]!
-      unless isCopy || dn.ctors.any (fun (mn, cn) => mn == m.name && hidden cn == c.name) do continue
+      unless isCopy || isHeld || dn.ctors.any (fun (mn, cn) => mn == m.name && hidden cn == c.name) do continue
       let result ← c.pubResult.mapM text
       let dargs := d.params.map fun p => if p.anon then p.argText else p.name.toString
       let name := (← dc d.name.toString) ++ "_" ++ (← dc c.name.toString)
