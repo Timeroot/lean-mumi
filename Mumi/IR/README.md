@@ -387,7 +387,9 @@ Current restrictions are explicit:
   Type`, `B.mk (a : U) : B [a]`), at any number of indices, with nested fields
   of its own (`B.cons (a : U) (l : List U) (b : B l) : B (a :: l)`), beside
   nested fields elsewhere, and with decoders (`g : (l : List U) → B l → Type`,
-  `g l b` being the decoder over the copy at `ofOrig l`); a constructor with a
+  `g l b` being the decoder over the copy at `ofOrig l`), whose clauses read the
+  index as any index of carrier type, through decoders (`| l, .mk a => fs l`,
+  `fs` the decoder over `List U`; `l.length` is refused); a constructor with a
   field at `B` is published over the original. Inside, `B`'s motive is stated
   over the fibre of `ofOrig`, `∀ l, ofOrig l = x → motive l _`, the other
   motives lifted to its universe (`Mumi.Up`), and `B.rec l t` is the recursion
@@ -400,7 +402,7 @@ Current restrictions are explicit:
   where its hypothesis there is `U.rec_i`'s and it holds by `simp`, as for any
   nested field. Not yet: a nested occurrence under binders (`(f : Nat → List
   U)`), in an indexed family (`Vector U n`); a carrier indexed by a nesting at
-  a field or an index, or whose decoder's clause names such an index itself;
+  a field or an index;
   and `induction` (as for Lean's own nested inductives, `induction …
   using U.rec` with every motive); each of these is refused with a message
   saying so.

@@ -570,8 +570,9 @@ private partial def qualifyClause (b : Block) (s : Syntax) : CommandElabM Syntax
             out := out.push (← parseTerm (← qualifyText b (x.member.map (·.1)) a))
           else out := out.push (← qualifyClause b a)
         return ← parseTerm (app (← text h) (← out.mapM text))
-    if (ctorRef? b none h).isSome then
-      return ← parseTerm (← qualifyText b none s)
+  -- `@X.c` too, as `qualifyText` writes one: not its name again inside the `@`
+  if (ctorRef? b none h).isSome then
+    return ← parseTerm (← qualifyText b none s)
   match s with
   | .node info k xs => return .node info k (← xs.mapM (qualifyClause b))
   | _ => return s
@@ -647,6 +648,24 @@ private partial def pinSig (names : Array Name) (params : Array Binder) (s : Syn
   let s := s.setArg 0 (mkNullNode bs)
   if s[1].getNumArgs == 0 then return s
   return s.setArg 1 (s[1].setArg 0 (s[1][0].setArg 1 (← pinCarriers names params s[1][0][1])))
+
+/-- An identifier in `s` that is `n` followed by more, `n.length`. -/
+private partial def dottedOf (s : Syntax) (n : Name) : Option Syntax :=
+  if s.isIdent then
+    if s.getId != n && s.getId.getRoot == n && n.isPrefixOf s.getId then some s else none
+  else s.getArgs.findSome? (dottedOf · n)
+
+/-- `s` with each `n.rest`, for `(n, t)` among `pairs`, written `(t).rest`. -/
+private partial def substDotted (s : Syntax) (pairs : Array (Name × Syntax)) : CommandElabM Syntax := do
+  if s.isIdent then
+    let id := s.getId
+    if let some (n, t) := pairs.find? fun (n, _) => id != n && n.isPrefixOf id && id.getRoot == n then
+      let rest := id.replacePrefix n .anonymous
+      return ← parseTerm ("(" ++ (← text t) ++ ")." ++ rest.toString)
+    return s
+  match s with
+  | .node info k xs => return .node info k (← xs.mapM (substDotted · pairs))
+  | _ => return s
 
 private def readBlock (elems : Array Syntax) : CommandElabM Block := do
   unless (← getScope).varDecls.isEmpty do
@@ -908,6 +927,13 @@ private def readBlock (elems : Array Syntax) : CommandElabM Block := do
         let rhs := subst alt[3] pairs
         -- an index the equation named stands for what the conclusion says it is
         let idxPairs := (idxPats.zip c.result).filterMap fun (p, t) => p.map fun n => (n, t)
+        -- `n.succ` of it too; of one of carrier type that is reading it otherwise than through decoders
+        for (p, x) in idxPats.zip m.indices do
+          let some n := p | continue
+          if let some s := (dottedOf rhs n) then
+            if x.member.isSome then
+              throwErrorAt s "IR continuations may use recursive fields and indices of carrier type only through their decoders"
+        let rhs ← substDotted rhs idxPairs
         clauses := clauses.set! ci (subst rhs idxPairs)
       if clauses.any (·.isMissing) then throwErrorAt d "IR decoder must have exactly one equation for every constructor"
       let idx := args.extract 0 m.indices.size
@@ -959,7 +985,9 @@ partial def semantic (b : Block) (src : Array Source) (s : Syntax) : CommandElab
     let extra ← (args.extract (ps.size + nidx + 1) args.size).mapM (semantic b src)
     let extraText ← extra.mapM text
     return ← parseTerm (if extra.isEmpty then base else app base extraText)
-  if s.isIdent && (src.any (·.name == s.getId) || b.members.any (·.name == s.getId) || b.decoders.any (·.name == s.getId)) then
+  -- `x.length` is `x` read otherwise too
+  if s.isIdent && (src.any (fun x => x.name == s.getId || x.name == s.getId.getRoot) ||
+      b.members.any (·.name == s.getId) || b.decoders.any (·.name == s.getId)) then
     throwErrorAt s "IR continuations may use recursive fields and indices of carrier type only through their decoders"
   if s.isOfKind ``Parser.Term.explicitBinder then
     for n in s[1].getArgs do
@@ -1984,6 +2012,14 @@ private partial def nestedSems (rules heads : Array Name) (t : Expr) (acc : Arra
   | _ => return acc
 
 open Lean Meta in
+/-- `swapSem` under the leading binders of `t`, whose types are the equation's type and stay. -/
+private partial def swapUnder (swap : Expr → MetaM Expr) (t : Expr) : MetaM Expr := do
+  match t with
+  | .lam n d b bi => return .lam n d (← swapUnder swap b) bi
+  | .mdata m x => return .mdata m (← swapUnder swap x)
+  | _ => swap t
+
+open Lean Meta in
 /-- `t` with `s` put `y`, and each transport to an index mentioning `s` carried
 along `e : s = y`. -/
 private partial def swapSem (trs : Array Name) (s y e : Expr) (t : Expr) : MetaM Expr := do
@@ -2043,9 +2079,9 @@ private def proveThroughNested (rules unfold trs : Array Name) (folds : Array (N
       let cur0 := cur
       let motive ← withLocalDeclD `y S fun y => do
         withLocalDeclD `e (← mkEq s y) fun ev => do
-          let body ← swapSem trs s y ev cur0
+          let body ← swapUnder (swapSem trs s y ev) cur0
           mkLambdaFVars #[y, ev] (mkApp3 (.const ``Eq [lα]) α cur0 body)
-      let next ← swapSem trs s s' e cur
+      let next ← swapUnder (swapSem trs s s' e) cur
       let step := mkAppN (.const ``Eq.rec [.zero, lS]) #[S, s, motive, mkApp2 (.const ``Eq.refl [lα]) α cur, s', e]
       chain := some <| match chain with
         | none => step
@@ -2093,7 +2129,7 @@ depth; the kernel's definitional check is cached on the shared graph and takes
 milliseconds.  An equation the kernel rejects -- a constructor whose conclusion
 nests a constructor inside another -- is skipped and reported, rather than
 failing the block. -/
-private def emitEquation (b : Block) (name binders stmt : String) (nested := false) : CommandElabM Unit := do
+private def emitEquation (b : Block) (name binders stmt : String) (nested := false) (via := "") : CommandElabM Unit := do
   unless b.lower do
     return ← emit ("@[simp] theorem " ++ name ++ " " ++ binders ++ " : " ++ stmt ++ " := rfl")
   let text ← pinUniverses (if binders.trim.isEmpty then stmt else "∀ " ++ binders ++ ", " ++ stmt)
@@ -2108,7 +2144,7 @@ private def emitEquation (b : Block) (name binders stmt : String) (nested := fal
   let levelNames := (← getScope).levelNames
   let saved ← get
   try
-    liftTermElabM do
+    withEnableInfoTree false <| liftTermElabM do
       let ty ← Term.elabType stx
       Term.synthesizeSyntheticMVarsNoPostponing
       let ty ← instantiateMVars ty
@@ -2122,6 +2158,30 @@ private def emitEquation (b : Block) (name binders stmt : String) (nested := fal
     emit ("attribute [simp] " ++ declName.toString)
   catch e =>
     set saved
+    -- an equation the block proved of the same terms, which `via` applies at the binders:
+    -- the kernel sees that it states this one
+    unless via.isEmpty do
+      try
+        let .ok vstx := Parser.runParserCategory (← getEnv) `term via | throwError "bad term"
+        withEnableInfoTree false <| liftTermElabM do
+          let ty ← Term.elabType stx
+          Term.synthesizeSyntheticMVarsNoPostponing
+          let ty ← instantiateMVars ty
+          let val ← Meta.forallTelescope ty fun xs _ => do
+            let v ← Term.elabTerm vstx none
+            Term.synthesizeSyntheticMVarsNoPostponing
+            Meta.mkLambdaFVars xs (← instantiateMVars v)
+          let lps ← match sortDeclLevelParams levelNames [] (collectLevelParams {} ty).params with
+            | .ok lps => pure lps
+            | .error e => throwError e
+          addDecl (.thmDecl { name := declName, levelParams := lps, type := ty, value := val })
+        emit ("attribute [simp] " ++ declName.toString)
+        trace[Mumi.ir] "through {via}: {name}"
+        return
+      catch e' =>
+        set saved
+        trace[Mumi.ir] "not through {via} either:
+{e'.toMessageData}"
     -- a decoder read at a nested index: proved through the semantic rules
     if nested then
       let (rules, unfold, trs, folds) ← nestedNames b
@@ -2129,7 +2189,7 @@ private def emitEquation (b : Block) (name binders stmt : String) (nested := fal
         String.intercalate ", " (rules.toList.map toString) ++ "] | congr 1)"
       try
         let .ok tac := Parser.runParserCategory (← getEnv) `tactic script | throwError "bad script"
-        liftTermElabM do
+        withEnableInfoTree false <| liftTermElabM do
           let ty ← Term.elabType stx
           Term.synthesizeSyntheticMVarsNoPostponing
           let ty ← instantiateMVars ty
@@ -4204,22 +4264,11 @@ def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
           if e'[1].isOfKind ``Parser.Command.definition then
             let (_, dty) ← signature e'[1][2]
             let (dbs, _) ← telescope dty
-            if let some x := dbs.back? then
-              if (unapp x.type).1.isIdent && (unapp x.type).1.getId == name then
-                heldDecoders := heldDecoders.push e'[1][1][0].getId
-                -- a call of it names the indices as `name` is applied to them
-                heldAt := heldAt.push (e'[1][1][0].getId, nExplicit, pos)
-                -- what a clause says of such an index itself would be said of the copy's
-                let nIdx := idx.size
-                for alt in e'[1][3][0][0][0].getArgs do
-                  let pats := alt[1][0].getSepArgs
-                  let before := nIdx - (pats.size - 1)
-                  for (k, _) in pos do
-                    if k < before then continue
-                    let some pat := pats[k - before]? | continue
-                    let pat := unparen pat
-                    if pat.isIdent && mentionsPrefix alt[3] pat.getId then
-                      throwErrorAt pat "IR prototype does not yet take a decoder of `{name}` whose clause names its index `{pat.getId}` at a nested application"
+            -- the value it is about, which a result `g l b → Type` follows
+            if dbs.any fun x => (unapp x.type).1.isIdent && (unapp x.type).1.getId == name then
+              heldDecoders := heldDecoders.push e'[1][1][0].getId
+              -- a call of it names the indices as `name` is applied to them
+              heldAt := heldAt.push (e'[1][1][0].getId, nExplicit, pos)
       heldProps := heldProps.push name
       heldAt := heldAt.push (name, nExplicit, pos)
       unless (unparen res).isOfKind ``Parser.Term.prop do heldData := heldData.push name
@@ -5347,15 +5396,8 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
   for dname in dn.heldDecoders do
     let some d := b.decoders.find? (·.name == hidden dname) | continue
     let held := heldAt d.target
-    -- what is said at the index itself would be said of the copy's
-    let m := b.members[d.target]!
-    for (p, _, _) in held do
-      let x := d.idx[p]!.name
-      -- a constructor's field of that name is the field
-      let clauseNames := (Array.range d.clauses.size).any fun ci =>
-        !(m.ctors[ci]!.fields.any (·.name == x)) && mentions d.clauses[ci]! #[x]
-      if mentions d.result #[x] || clauseNames then
-        throwError "IR prototype does not yet take a decoder of `{(heldName d.target).getD dname}` that names its index `{x}` at a nested application"
+    -- the index itself is the copy's inside, which a clause reads through decoders only, as
+    -- it reads any index of carrier type: `fs l` is the copy's decoder at it
     let dargs := d.params.map fun p => if p.anon then p.argText else p.name.toString
     let mut didx := d.idx.map (·.name.toString)
     for (p, i, _) in held do didx := didx.set! p (at_ (copyName i ++ ".ofOrig") #[didx[p]!])
@@ -5375,8 +5417,11 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
       let result ← c.pubResult.mapM text
       let dargs := d.params.map fun p => if p.anon then p.argText else p.name.toString
       let name := (← dc d.name.toString) ++ "_" ++ (← dc c.name.toString)
+      -- where the kernel does not see it, the block's own at the fields over the copies
+      let via := app ("@" ++ d.name.toString ++ "_" ++ c.name.toString) (pArgs b ++ (← convAll ".ofOrig" c))
       emitEquation b name (← dc (ps ++ " " ++ (← fieldsDecl c)))
         (← dc (app ("@" ++ d.name.toString) (dargs ++ result ++ #[ctorApp b k ci (fieldNames c)]) ++ " = " ++ par (← text d.clauses[ci]!)))
+        (via := via)
   -- what is stated of a constructor at a proof over a copy is not moved across in text
   if hasProp && !dn.heldProps.isEmpty then
     liftTermElabM (publishHeldProps b dn ns (first := true))

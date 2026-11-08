@@ -539,7 +539,8 @@ def proveBy (goal : Expr) (seq : TSyntax ``Lean.Parser.Tactic.tacticSeq) :
   let log ← Core.getMessageLog
   Core.setMessageLog {}
   try
-    let e ← Term.withoutErrToSorry do
+    -- an internal proof: nothing of it for the linters to read, as `simp` arguments unused
+    let e ← withEnableInfoTree false <| Term.withoutErrToSorry do
       let e ← Term.elabTerm (← `(by $seq)) (some goal)
       Term.synthesizeSyntheticMVarsNoPostponing
       instantiateMVars e

@@ -383,8 +383,53 @@ def g : (l : List A) → B l → Type
 end
 end NestedIndexDecoderField
 
--- not yet: a decoder whose clause names the index itself, which is the copy's inside
-reject_ir "whose clause names its index `l`" in
+-- a clause naming the index itself, read through the decoder over the nesting: `fs l` is
+-- that decoder at the copy's own index inside
+namespace NestedIndexDecoderIdx
+mumi_spec (simp := [B.rec_cons])
+mutual
+inductive A : Type where
+  | nil : A
+  | arr (x y : A) : A
+inductive B : List A → Type where
+  | mk (a : A) : B [a]
+  | cons (a : A) (t : List A) (b : B t) : B (a :: t)
+def f : A → Type
+  | .nil => Nat
+  | .arr x y => f x → f y
+def fs : List A → Type
+  | [] => Unit
+  | a :: as => f a × fs as
+def g : (l : List A) → B l → Type
+  | l, .mk a => fs l
+  | l, .cons a t b => fs l × g t b
+end
+
+example (a : A) : g [a] (B.mk a) = (f a × Unit) := rfl
+end NestedIndexDecoderIdx
+
+-- a later decoder of the held carrier, its result after the value it is about
+namespace NestedIndexDecoderLater
+mumi_spec
+mutual
+inductive A : Type where
+  | nil : A
+inductive B : List A → Type where
+  | mk (a : A) : B [a]
+def f : A → Type
+  | .nil => Nat
+def fs : List A → Type
+  | [] => Unit
+  | a :: as => f a × fs as
+def g : (l : List A) → B l → Type
+  | l, .mk a => fs l
+def h : (l : List A) → (b : B l) → g l b → Type
+  | l, .mk a => fun _ => fs l
+end
+end NestedIndexDecoderLater
+
+-- a clause reads the index through decoders, as any index of carrier type: not `l.length`
+reject_ir "only through their decoders" in
 mutual
 inductive A : Type where
   | nil : A

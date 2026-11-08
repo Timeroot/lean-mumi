@@ -363,6 +363,55 @@ def g : (l : List A) → B l → Type
 end
 end NestedIndexDecoder
 
+-- a clause naming the index, through the decoder over the nesting: `fs [a]` reads a decoder at
+-- a constructor of the copy, which is not definitional here, so `g_mk` is the hidden decoder's
+-- equation, proved through the semantic rules, at `ofOrig` of the fields
+namespace NestedIndexDecoderIdx
+mumi_spec (simp := [B.rec_cons, g_mk])
+mutual
+inductive A : Type where
+  | nil : A
+  | arr (x y : A) : A
+inductive B : List A → Type where
+  | mk (a : A) : B [a]
+  | cons (a : A) (t : List A) (b : B t) : B (a :: t)
+def f : A → Type
+  | .nil => Nat
+  | .arr x y => f x → f y
+def fs : List A → Type
+  | [] => Unit
+  | a :: as => f a × fs as
+def g : (l : List A) → B l → Type
+  | l, .mk a => fs l
+  | l, .cons a t b => fs l × g t b
+end
+
+example (a : A) : g [a] (B.mk a) = fs [a] := g_mk a
+/-- info: 'RejectedL.NestedIndexDecoderIdx.g_mk' depends on axioms: [IR.mahlo] -/
+#guard_msgs in
+#print axioms g_mk
+end NestedIndexDecoderIdx
+
+-- `h_mk`'s side is a function, whose binder's type is the equation's and is not rewritten
+namespace NestedIndexDecoderLater
+mumi_spec (simp := [g_mk, h_mk])
+mutual
+inductive A : Type where
+  | nil : A
+inductive B : List A → Type where
+  | mk (a : A) : B [a]
+def f : A → Type
+  | .nil => Nat
+def fs : List A → Type
+  | [] => Unit
+  | a :: as => f a × fs as
+def g : (l : List A) → B l → Type
+  | l, .mk a => fs l
+def h : (l : List A) → (b : B l) → g l b → Type
+  | l, .mk a => fun _ => fs l
+end
+end NestedIndexDecoderLater
+
 -- a decoder binds the indices of its carrier, in order, just before it
 reject_ir "bound in order just before it" in
 mutual
