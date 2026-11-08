@@ -264,6 +264,53 @@ example (a : A) : B.rec (motive_1 := fun _ => Nat) (motive_2 := fun _ _ => Nat) 
     (fun _ _ => 1) (fun _ _ _ _ _ n => n + 1) (B.two a a (B.mk a)) = 2 := by simp
 end NestedIndexMutual
 
+-- several indices at nested applications: the fibre over each, moved at once
+namespace NestedIndexTwo
+mumi_spec
+mutual
+inductive A : Type 1 where
+  | nil : A
+  | arr (x y : A) : A
+inductive B : List A → List A → Type 1 where
+  | mk (a : A) : B [a] [a]
+  | swap (a a' : A) (b : B [a] [a']) : B [a'] [a, a]
+def f : A → Type
+  | .nil => Nat
+  | .arr x y => f x → f y
+end
+end NestedIndexTwo
+
+namespace NestedIndexMixed
+mumi_spec
+mutual
+inductive A : Type 1 where
+  | nil : A
+inductive B : List A → Nat → Option A → Type 1 where
+  | mk (a : A) (n : Nat) : B [a] n (some a)
+  | none (n : Nat) : B [] (n + 1) Option.none
+def f : A → Type
+  | .nil => Nat
+end
+end NestedIndexMixed
+
+-- two such carriers with different numbers of them: `C`'s motive takes a `PUnit` first, so
+-- that every motive of the one recursion is at one universe
+namespace NestedIndexPad
+mumi_spec
+mutual
+inductive A : Type 1 where
+  | nil : A
+  | box (c : C [A.nil]) : A
+inductive B : List A → List A → Type 1 where
+  | mk (a : A) (c : C [a]) : B [a] []
+inductive C : List A → Type 1 where
+  | one (a : A) : C [a]
+def f : A → Type
+  | .nil => Nat
+  | .box c => Unit
+end
+end NestedIndexPad
+
 -- a decoder binds the indices of its carrier, in order, just before it
 reject_ir "bound in order just before it" in
 mutual

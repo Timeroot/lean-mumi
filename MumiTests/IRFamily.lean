@@ -265,6 +265,53 @@ example (a : A) : B.rec (motive_1 := fun _ => Nat) (motive_2 := fun _ _ => Nat) 
     (fun _ _ => 1) (fun _ _ _ _ _ n => n + 1) (B.two a a (B.mk a)) = 2 := rfl
 end NestedIndexMutual
 
+-- several indices at nested applications: the fibre over each, moved at once
+namespace NestedIndexTwo
+mumi_spec
+mutual
+inductive A : Type where
+  | nil : A
+  | arr (x y : A) : A
+inductive B : List A → List A → Type where
+  | mk (a : A) : B [a] [a]
+  | swap (a a' : A) (b : B [a] [a']) : B [a'] [a, a]
+def f : A → Type
+  | .nil => Nat
+  | .arr x y => f x → f y
+end
+end NestedIndexTwo
+
+namespace NestedIndexMixed
+mumi_spec
+mutual
+inductive A : Type where
+  | nil : A
+inductive B : List A → Nat → Option A → Type where
+  | mk (a : A) (n : Nat) : B [a] n (some a)
+  | none (n : Nat) : B [] (n + 1) Option.none
+def f : A → Type
+  | .nil => Nat
+end
+end NestedIndexMixed
+
+-- two such carriers with different numbers of them: `C`'s motive takes a `PUnit` first, so
+-- that every motive of the one recursion is at one universe
+namespace NestedIndexPad
+mumi_spec
+mutual
+inductive A : Type where
+  | nil : A
+  | box (c : C [A.nil]) : A
+inductive B : List A → List A → Type where
+  | mk (a : A) (c : C [a]) : B [a] []
+inductive C : List A → Type where
+  | one (a : A) : C [a]
+def f : A → Type
+  | .nil => Nat
+  | .box c => Unit
+end
+end NestedIndexPad
+
 -- not yet: a nested field in such a carrier's constructor, or a decoder of it
 reject_ir "a nested field in a constructor of `B`" in
 mutual
