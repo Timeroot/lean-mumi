@@ -92,4 +92,14 @@ is at `l`.  At a constructor the indices agree and it is the value itself. -/
   match i, e, t', h with
   | _, rfl, _, HEq.rfl => x
 
+/-- A motive's value at the universe `imax b a` of a motive quantifying over a type in `Sort b`:
+at the written universe the recursion over a carrier indexed by a nested application is stated
+over the fibre of `ofOrig`, a motive quantifying over the original, and every other motive of
+that recursion is lifted to meet it.  A function out of `PUnit`, so a proposition stays one. -/
+@[expose, reducible] def Up.{a, b} (α : Sort a) : Sort (imax b a) := PUnit.{b} → α
+
+@[expose, reducible] def Up.up.{a, b} {α : Sort a} (x : α) : Up.{a, b} α := fun _ => x
+
+@[expose, reducible] def Up.down.{a, b} {α : Sort a} (x : Up.{a, b} α) : α := x PUnit.unit
+
 end Mumi

@@ -383,15 +383,20 @@ Current restrictions are explicit:
   motive takes them first, `motive_2 : (n : Nat) → List (U n) → Sort _`, as in
   `Mumi.IndInd`; one copy serves however the block names them. A proposition
   indexed by a nested application (`Good : List U → Prop`) is the member over
-  the copy at `ofOrig`, and so, one universe up, is a data carrier so indexed
-  (`B : List U → Type`, `B.mk (a : U) : B [a]`): `B.rec` is the recursion over
-  the copies moved along `toOrig (ofOrig l) = l` (`Mumi.alongIdx`), with no
-  motive for `List U` where no field is of it, and every rule `rfl`; a
-  constructor with a field at `B` is published over the original. Not yet: a
-  nested occurrence under binders (`(f : Nat → List U)`), in an indexed family
-  (`Vector U n`); a data carrier indexed by a nested application at the written
-  universe, with a nested field or a decoder of its own, or with two such
-  indices; and `induction` (as for Lean's own nested inductives, `induction …
+  the copy at `ofOrig`, and so is a data carrier so indexed (`B : List U →
+  Type`, `B.mk (a : U) : B [a]`), with no motive for `List U` where no field is
+  of it, and every rule `rfl`; a constructor with a field at `B` is published
+  over the original. One universe up `B.rec` is the recursion over the copies
+  moved along `toOrig (ofOrig l) = l` (`Mumi.alongIdx`). At the written
+  universe the kernel does not follow `toOrig` at a closed term of the copy
+  (`toOrig (cons a nil)`; at `cons a l` it does), so there `B`'s motive inside
+  is stated over the fibre of `ofOrig`, `∀ l, ofOrig l = x → motive l _`, the
+  other motives lifted to its universe (`Mumi.Up`), and `B.rec l t` is the
+  recursion at `ofOrig l` at `l` and `rfl`. Not yet: a nested occurrence under
+  binders (`(f : Nat → List U)`), in an indexed family (`Vector U n`); a data
+  carrier indexed by a nested application with a nested field or a decoder of
+  its own, or with two such indices, or at the written universe in a block
+  with a nested field; and `induction` (as for Lean's own nested inductives, `induction …
   using U.rec` with every motive); each of these is refused with a message
   saying so.
 - Shared parameters must be typed and repeated identically on all

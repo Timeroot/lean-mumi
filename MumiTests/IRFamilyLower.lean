@@ -222,17 +222,47 @@ elab "reject_ir " expected:str " in " c:command : command => do
 
 namespace RejectedL
 
--- an index domain mentioning a carrier is that carrier applied outright, or,
--- one universe up only, a nested application of it
-reject_ir "indexed by a nested application at the written universe" in
+-- an index domain mentioning a carrier is that carrier applied outright, or
+-- a nested application of it, `B : List A → Type 1`.  Here the kernel does not
+-- follow `toOrig` at a closed term of the copy (`toOrig (cons a nil)`), so
+-- `B`'s motive inside is stated over the fibre of `ofOrig`, `∀ l, ofOrig l = x →
+-- motive l _`, the others lifted to its universe (`Mumi.Up`); `B.rec l t` is the
+-- recursion at `ofOrig l` at `l` and `rfl`, and every rule is `rfl` again
+namespace NestedIndexData
+mumi_spec
 mutual
 inductive A : Type 1 where
   | nil : A
+  | arr (x y : A) : A
 inductive B : List A → Type 1 where
   | mk (a : A) : B [a]
+  | two (a a' : A) (b : B [a]) : B [a, a']
 def f : A → Type
   | .nil => Nat
+  | .arr x y => f x → f y
 end
+/-- info: 'RejectedL.NestedIndexData.B.rec' depends on axioms: [IR.mahlo] -/
+#guard_msgs in
+#print axioms B.rec
+end NestedIndexData
+
+namespace NestedIndexMutual
+mumi_spec
+mutual
+inductive A : Type 1 where
+  | nil : A
+  | pair (b : B [A.nil]) : A
+inductive B : List A → Type 1 where
+  | mk (a : A) : B [a]
+  | two (a a' : A) (b : B [a]) : B [a, a']
+def f : A → Type
+  | .nil => Nat
+  | .pair b => Unit
+end
+
+example (a : A) : B.rec (motive_1 := fun _ => Nat) (motive_2 := fun _ _ => Nat) 0 (fun _ n => n)
+    (fun _ _ => 1) (fun _ _ _ _ _ n => n + 1) (B.two a a (B.mk a)) = 2 := by simp
+end NestedIndexMutual
 
 -- a decoder binds the indices of its carrier, in order, just before it
 reject_ir "bound in order just before it" in

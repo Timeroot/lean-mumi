@@ -2617,8 +2617,9 @@ private def emitLowerSemantics (b : Block) (order : Array (Sum Nat Nat)) : Comma
       let atI := semIdxNames b k |>.map ("_ir_i." ++ ·)
       let atJ := semIdxNames b k |>.map ("_ir_j." ++ ·)
       emitL ("def " ++ trName m ++ " " ++ ps ++ " {_ir_i _ir_j : " ++ iAt b k ++ "} (_ir_h : _ir_i = _ir_j) (_ir_v : " ++ semAt b k atI ++ ") : " ++ semAt b k atJ ++ " := @Eq.rec " ++ par (iAt b k) ++ " _ir_i (fun _ir_j _ => " ++ semAt b k atJ ++ ") _ir_v _ir_j _ir_h")
-  -- one semantic value per constructor
-  for k in dataMembers b do
+  -- one semantic value per constructor; a copy's first, which another's index may name
+  -- (`A.pair (b : B [A.nil])`)
+  for k in (ctorOrder b).filter (!b.members[·]!.prop) do
     let m := b.members[k]!
     for ci in [:m.ctors.size] do
       let c := m.ctors[ci]!.lowerOf
@@ -4194,10 +4195,6 @@ def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
       let name := e[1][1][0].getId
       -- a data member so held: its constructors' fields are not nested, and nothing decodes it yet
       unless (unparen res).isOfKind ``Parser.Term.prop do
-        -- at the written universe the copy's round trip at a closed constructor term is no
-        -- computation the kernel follows, so the rules would want proofs of their own
-        if mumi.mahlo.get (← getOptions) then
-          throwErrorAt e[1][2] "IR prototype does not yet take a data carrier indexed by a nested application at the written universe (`mumi.mahlo true`), as `{name}`; one universe up it does"
         if pos.size > 1 then
           throwErrorAt e[1][2] "IR prototype does not yet take a data carrier with more than one index at a nested application, as `{name}`"
         for c in e[1][4].getArgs do
@@ -5376,11 +5373,56 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
         | some k => out := out.push k
         | none => if !out.isEmpty then break
       return if out.size == full.size then out else full
+  -- At the written universe the kernel does not follow `toOrig` at a closed constructor term
+  -- of a copy (`toOrig (cons a nil)`; at `cons a l` it does), and `ofOrig` it does.  There a
+  -- held member's motive is stated over the fibre of `ofOrig`, `∀ l, ofOrig l = x → motive l _`,
+  -- and `B.rec l t` is the recursion at `ofOrig l` applied to `l` and `rfl`.  That motive
+  -- quantifies over the original, so the others are lifted to its universe (`Mumi.Up`).
+  let fibre := b.lower && full.any fun k => (heldAt k).isSome
+  if fibre && !reached.isEmpty then
+    throwError "IR prototype does not yet take, at the written universe, a carrier indexed by a nested application in a block with a nested field"
+  let upLevel : String ← do
+    let some k := full.find? (heldAt · |>.isSome) | pure "1"
+    let some (_, i, _) := heldAt k | pure "1"
+    let ci ← getConstInfo (ns ++ dn.nestings[i]!.copy)
+    liftTermElabM do Meta.forallTelescope ci.type fun _ s => pure (toString (format s.sortLevel!))
+  let upT (s : String) := "(Mumi.Up.{_ir_elim, " ++ upLevel ++ "} " ++ s ++ ")"
+  let upV (s : String) := "(Mumi.Up.up.{_ir_elim, " ++ upLevel ++ "} " ++ s ++ ")"
+  -- the copies' `toOrig` at their constructors, by which an original is what `ofOrig` took
+  let toOrigEqs : Array String := order.flatMap fun i =>
+    b.members[memberOf i]!.ctors.map fun c => copyName i ++ ".toOrig_" ++ c.name.toString
+  -- the motive of a held member over the fibre
+  let fibreMotive (j p i : Nat) (mot : String) : String :=
+    let idx := pubIdxNames b j
+    "(fun " ++ join idx ++ " (_ir_t : " ++ typeAt b j idx ++ ") => ∀ (_ir_l : " ++ orig i ++ ") (_ir_e : " ++
+      at_ (copyName i ++ ".ofOrig") #["_ir_l"] ++ " = " ++ idx[p]! ++ "), " ++
+      app mot (idx.set! p "_ir_l" ++ #["(cast (congrArg (fun _ir_z => " ++ typeAt b j (idx.set! p "_ir_z") ++ ") _ir_e).symm _ir_t)"]) ++ ")"
+  -- `v`, the public case of a held member's constructor, over the fibre
+  let fibreCase (j ci p i : Nat) (mot v : String) : CommandElabM String := do
+    let c := b.members[j]!.ctors[ci]!
+    let res ← c.result.mapM fun a => do return par (← text a)
+    let pubs ← res.mapM dc
+    let fam := "(F := fun _ir_z => " ++ (← dc (typeAt b j (pubs.set! p "_ir_z"))) ++ ")"
+    let motive := "(fun _ir_z _ir_u => " ++ app mot (pubs.set! p "_ir_z" ++ #["_ir_u"]) ++ ")"
+    -- `l` is the original of what `ofOrig l` is
+    -- `l = toOrig (ofOrig l) = toOrig x`, which is the original by `toOrig`'s equations
+    let byEqs := "(by repeat (first " ++ String.join (toOrigEqs.toList.map fun e => "| rw [" ++ e ++ "] ") ++ "))"
+    let toO := at_ (copyName i ++ ".toOrig") #[]
+    let eq := "(Eq.symm (Eq.trans (Eq.symm " ++ at_ (copyName i ++ ".toOrig_ofOrig") #["_ir_l"] ++
+      ") (Eq.trans (congrArg " ++ toO ++ " _ir_e) (" ++ byEqs ++ " : " ++ app toO #[res[p]!] ++ " = " ++ pubs[p]! ++ "))))"
+    let x := ctorApp b j ci (fieldNames c)
+    let heq := "(cast_heq (congrArg (fun _ir_z => " ++ typeAt b j (res.set! p "_ir_z") ++ ") _ir_e).symm " ++ x ++ ").symm"
+    return "(fun _ir_l _ir_e => Mumi.alongIdx " ++ fam ++ " " ++ motive ++ " " ++ eq ++ " " ++ heq ++ " " ++ v ++ ")"
   let mut motivesC := #[]
   for j in internal do
     let idx := pubIdxNames b j
     if !scope.contains j then
       motivesC := motivesC.push ("(fun " ++ join (idx.map fun _ => "_") ++ " _ => PUnit)")
+      continue
+    if fibre then
+      motivesC := motivesC.push (match heldAt j with
+        | some (p, i, _) => fibreMotive j p i (motive b j)
+        | none => "(fun " ++ join idx ++ " _ir_t => " ++ upT (app (motive b j) (idx ++ #["_ir_t"])) ++ ")")
       continue
     motivesC := motivesC.push (← match copyOf j with
       | some i =>
@@ -5396,7 +5438,23 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     let recs := if ihs then c.fields.filter fun f => (scopedTarget b full f).isSome else #[]
     let binders := fieldBinders c ++ recs.map (ihVar ·.name)
     let conv ← convAll ".toOrig" c
-    let base := app ("@" ++ (← pubMinor j ci)) (conv ++ recs.map (ihVar ·.name))
+    -- over the fibre: a hypothesis at a held member at its original and `rfl`, at another
+    -- lifted; the case of a held member over the fibre, of another lifted
+    let mut ihArgs := #[]
+    for f in recs do
+      let ih := ihVar f.name
+      let dom := f.domain.map (·.name.toString)
+      if !fibre then
+        ihArgs := ihArgs.push ih
+      else match f.target.bind fun (t', targs) => (heldAt t').map (·, targs) with
+        | some ((p, _, _), targs) =>
+          let pub ← dc (← text targs[p]!)
+          ihArgs := ihArgs.push (untypedLambda dom (app ih (dom ++ #[par pub, "rfl"])))
+        | none => ihArgs := ihArgs.push (untypedLambda dom ("(" ++ app ih dom ++ ").down"))
+    let base := app ("@" ++ (← pubMinor j ci)) (conv ++ ihArgs)
+    let base ← if !fibre then pure base else match heldAt j with
+      | some (p, i, _) => fibreCase j ci p i motiveName base
+      | none => pure (if ihs then upV base else base)
     if (copyOf j).isSome then return untypedLambda binders base
     let copies := (Array.range c.fields.size).filter fun x => (copyField c.fields[x]!).isSome
     if copies.isEmpty then return untypedLambda binders base
@@ -5433,6 +5491,16 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     if (copyOf k).isSome then continue
     let m := b.members[k]!
     let idx := pubIdxNames b k
+    let header ← dc (recOf k ++ " " ++ common ++ " " ++ (← pubArity b k (implicit := true)) ++
+      " (_ir_self : " ++ typeAt b k idx ++ ") : " ++ app (motive b k) (idx ++ #["_ir_self"]))
+    if fibre then
+      -- at a universe of its own, which the lifted motives give
+      let inner (xs : Array String) := app ("@" ++ free (elimName b m "rec")) (pa ++ motivesC ++ minorsC ++ xs)
+      let body ← match heldAt k with
+        | some (p, i, args) => pure (app (inner ((← heldIdx k p i args) ++ #["_ir_self"])) #[idx[p]!, "rfl"])
+        | none => pure ("(" ++ inner (idx ++ #["_ir_self"]) ++ ").down")
+      emitDef "@[elab_as_elim] " (header ++ " := " ++ body)
+      continue
     if let some (p, i, args) := heldAt k then
       -- over the copies at `ofOrig` of the index, moved along the round trip
       let inner := app ("@" ++ elimName b m "rec") (pa ++ motivesC ++ minorsC ++ (← heldIdx k p i args) ++ #["_ir_self"])
@@ -5472,9 +5540,13 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
       cargs := cargs.push (← copyMinor k ci false "motive")
     if let some (p, i, args) := heldAt k then
       let inner := app ("@" ++ elimName b m "casesOn") (pa ++ #[← heldMotive k p i args "motive"] ++ (← heldIdx k p i args) ++ #["_ir_self"] ++ cargs)
+      let body ← if fibre then
+          pure (app (par (app ("@" ++ free (elimName b m "casesOn")) (pa ++ #[fibreMotive k p i "motive"] ++
+            (← heldIdx k p i args) ++ #["_ir_self"] ++ cargs))) #[idx[p]!, "rfl"])
+        else heldAlong k p i args "motive" inner
       emitDef "@[elab_as_elim, cases_eliminator] " (renameMotive (motive b k) ((← dc ((heldName k).get!.toString ++ ".casesOn " ++ pubPs ++ " " ++ mot ++ " " ++
         (← pubArity b k (implicit := true)) ++ " (_ir_self : " ++ typeAt b k idx ++ ") " ++ join cminors ++ " : " ++
-        app "motive" (idx ++ #["_ir_self"]))) ++ " := " ++ (← heldAlong k p i args "motive" inner)))
+        app "motive" (idx ++ #["_ir_self"]))) ++ " := " ++ body))
       continue
     emitDef "@[elab_as_elim, cases_eliminator] " (renameMotive (motive b k) (m.name.toString ++ ".casesOn " ++ pubPs ++ " " ++ mot ++ " " ++
       (← pubArity b k (implicit := true)) ++ " (_ir_self : " ++ typeAt b k idx ++ ") " ++ join cminors ++ " : " ++
