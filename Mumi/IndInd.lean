@@ -2444,7 +2444,13 @@ def withRaw {α} (views : Array InductiveView) (vars : Array Expr := #[])
     -- names.  An index is built out of the indexing member's own constructors:
     -- `Tm : (Γ : Ctx) → Ok Γ → Type` has `Tm.top : Tm .nil .nil`, whose second
     -- `.nil` is `Ok`'s
-    let mut ctorTypes : Array (Array Expr) := (List.replicate n (#[] : Array Expr)).toArray
+    --
+    -- A constructor is stubbed as soon as it is read, so that a later one may
+    -- name it: of its own member, `Ctx.weird (u : Ty (Ctx.ext Γ t))`, or of one
+    -- read after, `A.pair (b : B (L.cons a t))` with `L` after `A`.  One naming
+    -- a constructor not yet read waits for it.
+    let mut ctorTys : Array (Array (Option Expr)) := views.map fun v => v.ctors.map fun _ => none
+    let mut waiting : Array (Nat × Nat) := #[]
     let mut pending := dataIdxs ++ propIdxs
     while !pending.isEmpty do
       let ready := pending.filter fun i =>
@@ -2452,11 +2458,28 @@ def withRaw {α} (views : Array InductiveView) (vars : Array Expr := #[])
           pending.any fun j => j != i && names[j]! == c
       let ready := if ready.isEmpty then #[pending[0]!] else ready
       for i in ready do
-        let tys ← views[i]!.ctors.mapM (elabCtorType views views[i]! ·)
-        ctorTypes := ctorTypes.set! i tys
-        for j in *...tys.size do
-          stubAxiom views[i]!.ctors[j]!.declName tys[j]!
+        for j in *...views[i]!.ctors.size do waiting := waiting.push (i, j)
       pending := pending.filter (!ready.contains ·)
+      let mut read := true
+      while read do
+        read := false
+        let mut still := #[]
+        for (i, j) in waiting do
+          let s ← Term.saveState
+          try
+            let ty ← Term.withoutErrToSorry <| elabCtorType views views[i]! views[i]!.ctors[j]!
+            stubAxiom views[i]!.ctors[j]!.declName ty
+            ctorTys := ctorTys.set! i (ctorTys[i]!.set! j (some ty))
+            read := true
+          catch _ =>
+            s.restore
+            still := still.push (i, j)
+        waiting := still
+    -- what could never be read, with its own error
+    for (i, j) in waiting do
+      let ty ← elabCtorType views views[i]! views[i]!.ctors[j]!
+      ctorTys := ctorTys.set! i (ctorTys[i]!.set! j (some ty))
+    let ctorTypes : Array (Array Expr) := ctorTys.map (·.map (·.get!))
     -- a member whose resulting type was left out was guessed at `Type`
     for i in *...n do
       if views[i]!.type?.isNone then

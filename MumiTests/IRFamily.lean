@@ -220,9 +220,63 @@ elab "reject_ir " expected:str " in " c:command : command => do
 
 namespace Rejected
 
--- an index domain mentioning a carrier is that carrier applied outright, or,
--- not yet, a nested application of it
-reject_ir "indexed by a nested application" in
+-- an index domain mentioning a carrier is that carrier applied outright, or
+-- a nested application of it, `B : List A → Type`: `B` is the member over the
+-- copy at `ofOrig`, and `B.rec` the recursion over the copies moved along
+-- `toOrig (ofOrig l) = l` (`Mumi.alongIdx`); no motive for `List A`, which no
+-- field is of, and every rule `rfl`
+namespace NestedIndexData
+mumi_spec
+mutual
+inductive A : Type where
+  | nil : A
+  | arr (x y : A) : A
+inductive B : List A → Type where
+  | mk (a : A) : B [a]
+  | two (a a' : A) (b : B [a]) : B [a, a']
+def f : A → Type
+  | .nil => Nat
+  | .arr x y => f x → f y
+end
+
+example (a : A) : B.rec (motive_1 := fun _ => Nat) (motive_2 := fun _ _ => Nat) 0 (fun _ _ _ _ => 0)
+    (fun _ _ => 1) (fun _ _ _ _ _ n => n + 1) (B.two a a (B.mk a)) = 2 := rfl
+/-- info: 'Rejected.NestedIndexData.B.rec' does not depend on any axioms -/
+#guard_msgs in
+#print axioms B.rec
+end NestedIndexData
+
+-- and mutually: `A.pair`'s field is at `B [A.nil]`, published over the original
+namespace NestedIndexMutual
+mumi_spec
+mutual
+inductive A : Type where
+  | nil : A
+  | pair (b : B [A.nil]) : A
+inductive B : List A → Type where
+  | mk (a : A) : B [a]
+  | two (a a' : A) (b : B [a]) : B [a, a']
+def f : A → Type
+  | .nil => Nat
+  | .pair b => Unit
+end
+
+example (a : A) : B.rec (motive_1 := fun _ => Nat) (motive_2 := fun _ _ => Nat) 0 (fun _ n => n)
+    (fun _ _ => 1) (fun _ _ _ _ _ n => n + 1) (B.two a a (B.mk a)) = 2 := rfl
+end NestedIndexMutual
+
+-- not yet: a nested field in such a carrier's constructor, or a decoder of it
+reject_ir "a nested field in a constructor of `B`" in
+mutual
+inductive A : Type where
+  | nil : A
+inductive B : List A → Type where
+  | mk (l : List A) : B l
+def f : A → Type
+  | .nil => Nat
+end
+
+reject_ir "a decoder of `B`" in
 mutual
 inductive A : Type where
   | nil : A
@@ -230,6 +284,8 @@ inductive B : List A → Type where
   | mk (a : A) : B [a]
 def f : A → Type
   | .nil => Nat
+def g : (l : List A) → B l → Type
+  | _, .mk a => f a
 end
 
 -- a decoder binds the indices of its carrier, in order, just before it

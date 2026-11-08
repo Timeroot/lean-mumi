@@ -84,4 +84,12 @@ theorem motive_along {α : Sort u} {β : α → Sort v} {R : α → Prop} (M : (
   cases h
   exact p
 
+/-- A motive at an index and a value there, moved along an equation of indices: what a recursion
+over a carrier indexed by a nested application, stated at the copy's round trip `toOrig (ofOrig l)`,
+is at `l`.  At a constructor the indices agree and it is the value itself. -/
+@[reducible] def alongIdx {I : Sort u} {F : I → Sort v} (motive : (i : I) → F i → Sort w)
+    {i j : I} (e : i = j) {t' : F i} {t : F j} (h : HEq t' t) (x : motive i t') : motive j t :=
+  match i, e, t', h with
+  | _, rfl, _, HEq.rfl => x
+
 end Mumi

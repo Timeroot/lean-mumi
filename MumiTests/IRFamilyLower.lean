@@ -223,12 +223,12 @@ elab "reject_ir " expected:str " in " c:command : command => do
 namespace RejectedL
 
 -- an index domain mentioning a carrier is that carrier applied outright, or,
--- not yet, a nested application of it
-reject_ir "indexed by a nested application" in
+-- one universe up only, a nested application of it
+reject_ir "indexed by a nested application at the written universe" in
 mutual
-inductive A : Type where
+inductive A : Type 1 where
   | nil : A
-inductive B : List A → Type where
+inductive B : List A → Type 1 where
   | mk (a : A) : B [a]
 def f : A → Type
   | .nil => Nat

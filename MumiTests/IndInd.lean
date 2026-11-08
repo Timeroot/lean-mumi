@@ -6722,3 +6722,40 @@ def len : Ctx → Nat :=
 example : len (.ext .nil (.base .nil)) = 1 := rfl
 
 end UnderBinder
+
+/-! ## A constructor named in a constructor read before it was
+
+A constructor's type may name another constructor of the block: of its own
+member, `Ctx.twice (u : Ty (Ctx.ext Γ t))`, or of a member whose constructors
+are read after, `A.pair (b : B (L.cons a t))`.  Each is stubbed as soon as it
+is read, and one naming a constructor not yet read waits for it. -/
+
+namespace SiblingCtor
+
+mumi_spec
+mutual
+inductive Ctx : Type
+  | nil : Ctx
+  | ext (Γ : Ctx) (t : Ty Γ) : Ctx
+  | twice (Γ : Ctx) (t : Ty Γ) (u : Ty (Ctx.ext Γ t)) : Ctx
+inductive Ty : Ctx → Type
+  | base (Γ : Ctx) : Ty Γ
+end
+
+end SiblingCtor
+
+namespace LaterCtor
+
+mumi_spec
+mutual
+inductive A : Type
+  | nil : A
+  | pair (a : A) (t : L) (b : B (L.cons a t)) : A
+inductive B : L → Type
+  | mk (a : A) (t : L) : B (L.cons a t)
+inductive L : Type
+  | nil : L
+  | cons (h : A) (t : L) : L
+end
+
+end LaterCtor

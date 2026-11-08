@@ -383,11 +383,17 @@ Current restrictions are explicit:
   motive takes them first, `motive_2 : (n : Nat) → List (U n) → Sort _`, as in
   `Mumi.IndInd`; one copy serves however the block names them. A proposition
   indexed by a nested application (`Good : List U → Prop`) is the member over
-  the copy at `ofOrig`. Not yet: a nested occurrence under binders
-  (`(f : Nat → List U)`), in an indexed family (`Vector U n`), a data carrier
-  indexed by a nested application (`B : List U → Type`), and `induction` (as
-  for Lean's own nested inductives, `induction … using U.rec` with every
-  motive); each of these is refused with a message saying so.
+  the copy at `ofOrig`, and so, one universe up, is a data carrier so indexed
+  (`B : List U → Type`, `B.mk (a : U) : B [a]`): `B.rec` is the recursion over
+  the copies moved along `toOrig (ofOrig l) = l` (`Mumi.alongIdx`), with no
+  motive for `List U` where no field is of it, and every rule `rfl`; a
+  constructor with a field at `B` is published over the original. Not yet: a
+  nested occurrence under binders (`(f : Nat → List U)`), in an indexed family
+  (`Vector U n`); a data carrier indexed by a nested application at the written
+  universe, with a nested field or a decoder of its own, or with two such
+  indices; and `induction` (as for Lean's own nested inductives, `induction …
+  using U.rec` with every motive); each of these is refused with a message
+  saying so.
 - Shared parameters must be typed and repeated identically on all
   declarations, bound as the author wishes: explicit, implicit
   (`inductive U {α : Type}`, which a carrier is then written without inside
