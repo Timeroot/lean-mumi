@@ -13,7 +13,7 @@ For a carrier written `inductive U : Type u`:
 | Option | Generated carrier | Additional axiom used | Computation |
 | --- | --- | --- | --- |
 | `mumi.mahlo false` (default) | `U : Type (u+1)` | None | Ordinary graph induction; kernel reduction and compiled execution |
-| `mumi.mahlo true` | `U : Type u` | `IR.mahlo.{u}` | Stage-based carriers; general constructor equations reduce, recursors reduce on closed values, decoders only on variables; compiled execution |
+| `mumi.mahlo true` | `U : Type u` | `IR.mahlo.{u}` | Stage-based carriers; general constructor equations reduce, and recursors and decoders reduce on closed values; compiled execution |
 
 Upper mode deliberately changes the declared carrier universe. Decoder result
 types are not shifted. Both modes use the same source syntax and public API.
@@ -48,17 +48,17 @@ example : inhabit Nat 7 (U.pi Nat (U.base Nat) (fun _ => U.base Nat)) 42 = 7 := 
 end MyTypes
 ```
 
-The closed example and `#eval` hold in both modes: in lower mode the
+The closed example and `#eval` hold in both modes, in lower mode as
+`inhabit Nat 7 (…) (42 : Nat) = (7 : Nat)` (see below).  In lower mode the
 recursion is on each value's well-foundedness along its actual children
-(`IR.Stage.Wf`), built from its fields' own, so it is literal at a closed value
-and `U.rec` reduces all the way down, for the kernel and for `rfl` and `decide`
-alike.  A decoder does not reduce below the top layer of a closed value: its
-children are decoded through the stage engine's accessibility proofs, which
-the reflection axiom provides.  So the closed equality
-`El Nat (U.pi Nat (U.base Nat) (fun _ => U.base Nat)) = (Nat → Nat)`
-needs `by rw [El_pi, El_base]` instead of `rfl`. The variable-general `El_pi`
-and dependent recursor equations themselves are generated with literal `rfl`
-proofs. This distinction is tested, not hidden behind simplification.
+(`IR.Stage.Wf`), built from its fields' own, so it is literal at a closed value,
+and a node hands each child an accessibility proof that matches on a flag in
+the child's stage first (`IR.flaggedAcc`): literal at a closed child, stuck at a
+variable one exactly as the child's own proof is.  So `U.rec` and `El` reduce all
+the way down a closed value, for the kernel and for `rfl` and `decide` alike, and
+the variable-general `El_pi` and recursor equations are still literal `rfl`.
+One thing stays: instance search unfolds only reducible definitions, so a
+numeral or operation at a decoded type wants an ascription, `(42 : Nat)`.
 
 ## Generated API
 
@@ -179,10 +179,9 @@ directly, with only the statement elaborated: the two sides are small as
 shared graphs but astronomically large as trees, which the elaborator's
 unifier walks without sharing and the kernel does not.  One the kernel rejects
 is skipped and reported under `trace.Mumi.ir` rather than failing the block;
-`set_option mumi.ir.equations false` states none of them.  As everywhere in
-lower mode, a decoder at a closed term does not normalise below its top layer,
-so numerals a decoder computes want an ascription, `(0 : Nat)`; the recursors
-at a closed term do normalise.  What is defined through the recursors
+`set_option mumi.ir.equations false` states none of them.  Recursors and decoders at a closed term normalise; as everywhere in lower
+mode, numerals a decoder computes want an ascription, `(0 : Nat)`, since
+instance search does not unfold the encoding.  What is defined through the recursors
 compiles and runs: at run time a value is its constructor arguments together
 with its outputs, computed once when it is built (`IR.Stage.Runtime`), a
 node's field is the same object, and the reflection axiom is never executed.
@@ -216,7 +215,7 @@ Its restrictions, beyond the general ones below:
   erasure underneath reaches its hypothesis through `f`, under `n`.  A constructor nested inside another in an
   index term, `E (A.cons (A.cons …) …) …`, goes through in both modes.  One
   universe up its decode reduces and every equation is `rfl`.  At the written
-  universe the decode of a nested node does not reduce: the lower view names each nested application by a hidden raw field
+  universe the lower view names each nested application by a hidden raw field
   the public constructor supplies -- one that is an argument of another
   application is substituted for in the certificate, one that is a conclusion
   index is bound and pinned by an equation -- and the recursors, `casesOn` and
@@ -227,9 +226,11 @@ Its restrictions, beyond the general ones below:
   variables, where it is definitional (`ir_kernel_rfl`).  A decoder equation whose
   right-hand side reads a decoder at such a nested index, as
   `El Γ (Ty.deep Γ A B C) = El (.ext (.ext Γ A) B) C` does, transports along
-  the decode of that index, so it is not definitional; it is proved instead,
-  the index rewritten to the semantics the constructor recorded by the same
-  semantic rules, and holds by `simp`.  At an index one constructor deep,
+  the decode of that index; it is generated by rewriting the index to the
+  semantics the constructor recorded, by the same semantic rules, and since a
+  nested node's decode reduces (`IR.flaggedAcc`) it holds by `rfl` as well.
+  (The hidden fields and these proofs date from when it did not, and could now
+  be simplified.)  At an index one constructor deep,
   `E (A.cons x c b d) …`, every equation is `rfl`.
 - When Lean declares the graph block -- no carrier in any arity -- `X.rec` is
   a kernel recursor application, which the code generator compiles for a single

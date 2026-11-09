@@ -428,28 +428,20 @@ def ElV : V → Type
   | .pi a b => (x : ElV a) → ElV (b x)
 end
 
--- what still fails `reduce`: under `mumi.mahlo`, `casesOn` at a constructor nested in an
--- index transports along the decode of the nested node, and a decoder does not reduce
--- below a closed value's top layer.  The mark is checked: were it to hold, it would say so.
+-- a `reduce` mark where the kernel does reduce is reported.  (No block in the suite fails
+-- `reduce` any more: under `mumi.mahlo` a child's accessibility proof matches on its stage's
+-- flag first, so decoders reduce on closed values too, nested-index ones included.)
 set_option mumi.mahlo true in
+/-- error: `xfail := [reduce]`, but every claim of the kind holds -/
 #guard_msgs in
-mumi_spec (simp := [ElN_deep, ElN_shift]) (xfail := [reduce])
+mumi_spec (xfail := [reduce])
 mutual
-inductive CtxN : Type where
-  | nil : CtxN
-  | ext (Γ : CtxN) (A : TyN Γ) : CtxN
-inductive TyN : (Γ : CtxN) → Type where
-  | U (Γ : CtxN) : TyN Γ
-  | deep (Γ : CtxN) (A : TyN Γ) (B : TyN (.ext Γ A)) (C : TyN (.ext (.ext Γ A) B)) : TyN Γ
-  | shift (Γ : CtxN) (A : TyN Γ) (B : TyN (.ext Γ A)) (f : (n : Nat) → TyN (.ext (.ext Γ A) B)) :
-      TyN (.ext (.ext Γ A) B)
-def ElN : (Γ : CtxN) → TyN Γ → Type
-  | _, .U Γ => Nat
-  | _, .deep Γ A B C => ElN (.ext (.ext Γ A) B) C
-  | _, .shift Γ A B f => (n : Nat) → ElN (.ext (.ext Γ A) B) (f n)
-def depthN : CtxN → Nat
-  | .nil => 0
-  | .ext Γ A => depthN Γ + 1
+inductive V' : Type where
+  | base : V'
+  | pi (a : V') (b : ElV' a → V') : V'
+def ElV' : V' → Type
+  | .base => Nat
+  | .pi a b => (x : ElV' a) → ElV' (b x)
 end
 
 /-! Each kernel recursor runs by a safe copy, proven the recursor and its `@[csimp]` lemma

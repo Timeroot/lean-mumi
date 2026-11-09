@@ -79,12 +79,12 @@ abbrev Wf (s : S) (a : Raw sig s) : Prop := _root_.IR.Raw.Wf sig s a
 value is well-founded by its field's own proof.  A `raw_def`, as `wfRoll`, so
 that it unfolds wherever the recursion is reduced. -/
 raw_def allPos {S : Type u} {D : S → Type v} (sig : _root_.IR.Signature S D) {I : Type u}
-    (r : I → I → Prop) (wf : WellFounded r) {i : I} {s : S} (d : _root_.IR.Desc D s)
+    (r : I → I → Prop) (wf : WellFounded r) (children : ∀ i j, r j i → Acc r j) {i : I} {s : S} (d : _root_.IR.Desc D s)
     (args : _root_.IR.Desc.Args (_root_.IR.Stage.U sig r) (_root_.IR.Stage.decode sig r) d)
     (bound : _root_.IR.Desc.All (_root_.IR.Stage.U sig r) (_root_.IR.Stage.decode sig r) (fun _ a => r a.stage i) d args)
     (hw : _root_.IR.Desc.All (_root_.IR.Stage.U sig r) (_root_.IR.Stage.decode sig r)
       (fun t a => _root_.IR.Stage.Wf sig r t a) d args) :
-    ∀ q : _root_.IR.Desc.Pos d (_root_.IR.Stage.raiseArgs sig r (children := fun j _ => wf.apply j) d
+    ∀ q : _root_.IR.Desc.Pos d (_root_.IR.Stage.raiseArgs sig r (children := children i) d
         (_root_.IR.Stage.lowerArgs sig r wf d args bound)),
       _root_.IR.Stage.Wf sig r (_root_.IR.Desc.Pos.sort d _ q) (_root_.IR.Desc.Pos.child d _ q) := by
   induction d with
@@ -103,7 +103,7 @@ raw_def wfRoll {S : Type u} {D : S → Type (u+1)} (sig : Signature S D) (s : S)
     (args : _root_.IR.Desc.Args (Raw sig) (decode sig) (sig s))
     (h : _root_.IR.Desc.All (Raw sig) (decode sig) (fun t a => Wf sig t a) (sig s) args) :
     Wf sig s (roll sig s args) :=
-  .mk s _ (allPos sig (model sig).lt (model sig).wf (sig s) args ((model sig).bound s args).property h)
+  .mk s _ (allPos sig (model sig).lt (model sig).wf (_root_.IR.childAcc sig) (sig s) args ((model sig).bound s args).property h)
 
 theorem wfAll (s : S) (a : Raw sig s) : Wf sig s a := _root_.IR.Stage.wfAll sig (model sig).lt s a
 

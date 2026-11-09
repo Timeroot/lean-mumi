@@ -42,10 +42,12 @@ example : Type 1 := U Type
 example : El Type .base = Type := rfl
 example : El (Type 3) .base = Type 3 := rfl
 
--- A variable-general kernel equation does not imply uniform closed normalization.
-example : El Nat (.pi .base (fun _ => .base)) = (Nat → Nat) := by
-  fail_if_success exact rfl
-  rw [El_pi, El_base]
+-- Closed values decode, nested in the domain and in the codomain: a child's
+-- accessibility proof matches on its stage's flag first (`IR.flaggedAcc`)
+example : El Nat (.pi .base (fun _ => .base)) = (Nat → Nat) := rfl
+example : El Nat (.pi (.pi .base fun _ => .base) fun _ => .base) = ((Nat → Nat) → Nat) := rfl
+example : El Nat (.pi .base fun _ => .pi .base fun _ => .base) = (Nat → Nat → Nat) := rfl
+example : El Nat (.pi .base (fun _ => .base)) = (Nat → Nat) := by rw [El_pi, El_base]
 
 def inhabit (A : Type u) (a₀ : A) (a : U A) : El A a :=
   U.rec a₀ (fun _ _ _ ih => fun x => ih x) a
@@ -63,6 +65,14 @@ example (A : Type u) (a₀ : A) (a : U A) (b : El A a → U A) (x : El A a) :
 #guard_msgs in
 #eval (cast (by rw [El_pi, El_base] : El Nat (.pi .base fun _ => .base) = (Nat → Nat))
   (inhabit Nat 7 (.pi .base fun _ => .base))) 42
+
+-- and with no cast: the closed decode is definitional
+/-- info: 7 -/
+#guard_msgs in
+#eval inhabit Nat 7 (.pi .base fun _ => .base) (42 : Nat)
+
+example : inhabit Nat 7 (.pi .base fun _ => .base) (42 : Nat) = (7 : Nat) := rfl
+example : inhabit Nat 7 (.pi (.pi .base fun _ => .base) fun _ => .base) (fun n : Nat => n) = (7 : Nat) := rfl
 
 def top (A : Type u) (a : U A) : Bool :=
   match U._ir_view A a with
@@ -84,7 +94,7 @@ The recursion is on each value's well-foundedness along its actual children
 (`IR.Stage.Wf`), built from its fields' own, so it is literal at a closed value
 and `U.rec` reduces all the way down -- for the kernel, for `rfl` and for
 `decide`.  (On the stage's accessibility it stopped one layer down, at the
-reflection axiom's proof for a child.)  A decoder still does not: see above. -/
+reflection axiom's proof for a child.) -/
 
 def depth (A : Type u) : U A → Nat := U.rec 0 (fun _ _ da _ => da + 1)
 

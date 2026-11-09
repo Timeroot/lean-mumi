@@ -69,17 +69,18 @@ noncomputable def pack (i : I) (children : ∀ j, r j i → Acc r j) (s : S)
 
 variable (wf : WellFounded r)
 
-/-- A field is lowered into the family its parent's accessibility proof builds,
-the reflection axiom's.  That proof does not reduce, so neither does a
-decoder below a closed value's top layer (the recursors recurse on `Wf`
-instead, and do).  Handing children a proof that *does* reduce -- say
-`Acc.intro` unfolded a literal `n` deep, uniform in the child -- breaks every
-open-term decoder equation: iota on the parent's `build` hands a child the
-recursor term `Acc.rec _ j (children j h)`, not `build j _`, and the kernel
-normalises a recursor's major before comparing, so that side reduces while
-the variable's own `Acc.rec _ j a.access` does not.  Both stuck, proof
-irrelevance equates them; that is all that makes `El_pi` definitional.
-(Tried 2026-11-09: `El_pi` fails in the kernel and in `Meta`.) -/
+/-- A field is lowered into the family of the proofs `wf` gives; a rolled node
+hands its children other proofs (`rollAt`'s `children`), the same families
+by proof irrelevance.  A child decodes inside its parent through the proof
+its parent hands it, and only where that is a literal `Acc.intro`.  It must
+also be stuck exactly where the child is a variable: iota on the parent's
+`build` hands a child the recursor term `Acc.rec _ j (children j h)`, not
+`build j _`, and the kernel normalises a recursor's major before comparing,
+so were the parent's proof to reduce at a variable child while that child's
+own `Acc.rec _ j a.access` does not, every open-term decoder equation would
+break.  (Tried 2026-11-09: `Acc.intro` unfolded a literal `n` deep, uniform
+in the child, broke `El_pi` in the kernel and in `Meta`.)  `IR.flaggedAcc`
+meets both: it matches on a flag in the child's stage first. -/
 noncomputable def lower {i : I} (s : S) (a : U sig r s) (h : r a.stage i) :
     Pred r i (fun j _ => build sig r j (wf.apply j)) s := ⟨a.stage, h, a.code⟩
 
@@ -114,18 +115,42 @@ theorem eval_lowerArgs {i : I} (d : Desc D s) (args : Desc.Args (U sig r) (decod
   | sigma A next ih => exact ih args.1 args.2 h
   | delta A sort next ih => exact ih _ args.2 h.2
 
-noncomputable def rollAt (i : I) (s : S)
+/-- A node at stage `i` from its fields, handing its children the accessibility
+proofs `children`.  The fields' code is lowered at the proofs `wf` gives; any
+other proofs build the same families, since proofs are irrelevant. -/
+noncomputable def rollAt (children : ∀ i j, r j i → Acc r j) (i : I) (s : S)
     (args : Desc.Args (U sig r) (decode sig r) (sig s))
     (bound : Desc.All (U sig r) (decode sig r) (fun _ a => r a.stage i) (sig s) args) : U sig r s :=
-  pack sig r i (fun j _ => wf.apply j) s (lowerArgs sig r wf (sig s) args bound)
+  pack sig r i (children i) s (lowerArgs sig r wf (sig s) args bound)
 
-theorem decode_rollAt (i : I) (s : S)
+theorem decode_rollAt (children : ∀ i j, r j i → Acc r j) (i : I) (s : S)
     (args : Desc.Args (U sig r) (decode sig r) (sig s))
     (bound : Desc.All (U sig r) (decode sig r) (fun _ a => r a.stage i) (sig s) args) :
-    decode sig r s (rollAt sig r wf i s args bound) = Desc.eval (U sig r) (decode sig r) (sig s) args :=
+    decode sig r s (rollAt sig r wf children i s args bound) = Desc.eval (U sig r) (decode sig r) (sig s) args :=
   eval_lowerArgs sig r wf (sig s) args bound
 
 end Stage
+
+/-- The stages of the reflection axiom, flagged: a stage is a level and a
+`Bool` the engine sets, related by the levels alone.  The flag is the one part
+of a stage that is a constructor at a closed value and a projection at a
+variable, so an accessibility proof can match on it first: literal for a
+closed child, stuck for a variable one (`IR.flaggedAcc`). -/
+def Flagged (L : Type u) := L × Bool
+
+/-- The flagged stages' relation: the levels'. -/
+def flagLt {L : Type u} (lt : L → L → Prop) (x y : Flagged L) : Prop := lt x.1 y.1
+
+/-- What the reflection axiom provides for a signature: levels, well-founded,
+and closed under the arguments of a node -- of the carrier staged by flagged
+levels, whose flags are inert. -/
+structure BaseModel {S : Type u} {D : S → Type v} (sig : Signature S D) where
+  Level : Type u
+  lt : Level → Level → Prop
+  wf : WellFounded lt
+  bound : ∀ s (args : Desc.Args (Stage.U sig (flagLt lt)) (Stage.decode sig (flagLt lt)) (sig s)),
+    {i : Level // Desc.All (Stage.U sig (flagLt lt)) (Stage.decode sig (flagLt lt))
+      (fun _ a => lt a.stage.1 i) (sig s) args}
 
 /-- Only stage existence and closure are assumed; the IR types and equations are derived. -/
 structure StageModel {S : Type u} {D : S → Type v} (sig : Signature S D) where

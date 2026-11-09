@@ -364,10 +364,10 @@ end
 end NestedIndexDecoder
 
 -- a clause naming the index, through the decoder over the nesting: `fs [a]` reads a decoder at
--- a constructor of the copy, which is not definitional here, so `g_mk` is the hidden decoder's
--- equation, proved through the semantic rules, at `ofOrig` of the fields
+-- a constructor of the copy; `g_mk` is the hidden decoder's equation, proved through the semantic
+-- rules, at `ofOrig` of the fields, and (since closed decodes reduce) it holds by `rfl` as well
 namespace NestedIndexDecoderIdx
-mumi_spec (simp := [B.rec_cons, g_mk])
+mumi_spec (simp := [B.rec_cons])
 mutual
 inductive A : Type where
   | nil : A
@@ -387,6 +387,8 @@ def g : (l : List A) → B l → Type
 end
 
 example (a : A) : g [a] (B.mk a) = fs [a] := g_mk a
+-- definitional too, now that a nested constructor's decode reduces
+example (a : A) : g [a] (B.mk a) = fs [a] := by ir_kernel_rfl
 /-- info: 'RejectedL.NestedIndexDecoderIdx.g_mk' depends on axioms: [IR.mahlo] -/
 #guard_msgs in
 #print axioms g_mk
@@ -394,7 +396,7 @@ end NestedIndexDecoderIdx
 
 -- `h_mk`'s side is a function, whose binder's type is the equation's and is not rewritten
 namespace NestedIndexDecoderLater
-mumi_spec (simp := [g_mk, h_mk])
+mumi_spec
 mutual
 inductive A : Type where
   | nil : A
@@ -531,10 +533,11 @@ and every equation is still definitional. -/
 namespace NestedL
 
 -- A decoder equation whose right-hand side reads a decoder at a nested index
--- transports along the decode of that index, which does not reduce here, so
--- `El_deep` and `El_shift` are not definitional: they are proved through the
--- constructors' semantic rules, and hold by `simp`.  The iota rules are `rfl`.
-mumi_spec (simp := [El_deep, El_shift]) (xfail := [reduce])
+-- transports along the decode of that index.  That decode reduces now (a child's
+-- accessibility proof matches on its stage's flag first), so `El_deep` and
+-- `El_shift` hold by `rfl` too, though they are still generated through the
+-- constructors' semantic rules.  The iota rules are `rfl`.
+mumi_spec
 mutual
 inductive Ctx : Type where
   | nil : Ctx
@@ -577,6 +580,11 @@ example (Γ : Ctx) (A : Ty Γ) : True := by cases A <;> trivial
 example (Γ : Ctx) (A : Ty Γ) (B : Ty (.ext Γ A)) (f : Nat → Ty (.ext (.ext Γ A) B)) :
     El _ (.deep Γ A B (.shift Γ A B f)) = ((n : Nat) → El (.ext (.ext Γ A) B) (f n)) := by
   simp only [El_deep, El_shift]
+
+-- and definitionally
+example (Γ : Ctx) (A : Ty Γ) (B : Ty (.ext Γ A)) (f : Nat → Ty (.ext (.ext Γ A) B)) :
+    El _ (.deep Γ A B (.shift Γ A B f)) = ((n : Nat) → El (.ext (.ext Γ A) B) (f n)) := by
+  ir_kernel_rfl
 
 /-- info: 'NestedL.El_deep' depends on axioms: [IR.mahlo] -/
 #guard_msgs in
