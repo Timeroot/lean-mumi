@@ -54,3 +54,8 @@ register_option mumi.roundTripRules : Bool := {
   descr := "state each recursor and `casesOn` rule that a round trip through a nested copy keeps \
     from holding by `rfl` as a `@[simp]` lemma under the rule's name, `X.rec_c` or `X.casesOn_c`"
 }
+
+register_option mumi.provenRecursors : Bool := {
+  defValue := true
+  descr := "compile a kernel recursor by a safe copy defined by structural recursion, proven the     recursor and its `@[csimp]` lemma, where one can be made; when false, only by an unchecked     `unsafe` companion wired in by `implemented_by`"
+}

@@ -432,4 +432,31 @@ def ElV : V → Type
   | .pi a b => (x : ElV a) → ElV (b x)
 end
 
+/-! Each kernel recursor runs by a safe copy, proven the recursor and its `@[csimp]` lemma
+(`Mumi.CompileRecursors`), so a mark saying the eliminators run on unchecked code is wrong ... -/
+
+/-- error: `xfail := [proven]`, but every claim of the kind holds -/
+#guard_msgs in
+mumi_spec (xfail := [proven])
+inductive W : Type where
+  | leaf (n : Nat)
+  | node (l r : W)
+
+-- ... reflexive and nested at once too ...
+mumi_spec
+inductive R : Type where
+  | mk : (Nat → List R) → R
+
+/-! ... and where the copy is only the unchecked `unsafe` companion, the harness says so. -/
+
+set_option mumi.provenRecursors false in
+/--
+error: [proven] `Computing.W'.casesOn` runs on `Computing.W'.rec`, implemented by `Computing.W'.rec._mumi_impl` unchecked
+-/
+#guard_msgs in
+mumi_spec
+inductive W' : Type where
+  | leaf (n : Nat)
+  | node (l r : W')
+
 end Computing

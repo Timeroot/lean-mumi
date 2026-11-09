@@ -648,6 +648,10 @@ private def addDirections (levelParams : List Name) (ds : Array (Name × Expr ×
   let decls := ds.map fun (name, type, value) =>
     Declaration.defnDecl { name, levelParams, type, value, hints := .regular 0, safety := .safe }
   for d in decls do addDecl d
+  -- running over the kernel recursors' proven copies (`Mumi.CompileRecursors`), or else by
+  -- companions, unchecked
+  for d in decls do try Mumi.compileDeclRunning d catch _ => pure ()
+  if ← ds.allM (Mumi.isRunning ·.1) then return
   let lvls := levelParams.map Level.param
   let implNames := ds.map fun (name, _, _) => name ++ `impl
   let saved ← getEnv

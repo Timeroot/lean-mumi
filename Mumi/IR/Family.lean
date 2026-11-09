@@ -1654,7 +1654,8 @@ code generator does not compile -- so it is published beside a compiled
 companion written out of the graph's `casesOn` and recursive calls, one
 `mutual` of `unsafe` definitions per joint recursion, and wired up with
 `implemented_by`; where the companion cannot be written, `X.rec` is
-`noncomputable`. -/
+`noncomputable`.  Where the graph's kernel recursors have proven compiled copies
+(`Mumi.CompileRecursors`), `X.rec` compiles over those, and no companion is written. -/
 private def emitRec (b : Block) : CommandElabM Unit := do
   let ps ← pubParamsDecl b
   let mut done : Array (Array Nat) := #[]
@@ -1666,8 +1667,11 @@ private def emitRec (b : Block) : CommandElabM Unit := do
     -- the companions, one per member of the joint recursion, out of the
     -- graph's `casesOn` (major first) or `casesD` (major last), whichever it has
     let ns ← getCurrNamespace
+    -- where the graph's recursors run by proven copies (`Mumi.CompileRecursors`),
+    -- `X.rec` compiles as it stands, and no companion is wanted
+    let proven ← liftTermElabM <| scope.allM fun k => Mumi.runsProven (ns ++ (graphName b.members[k]!).toName ++ `rec)
     let mut impls := #[]
-    let mut able := true
+    let mut able := !proven
     for k in scope do
       let m := b.members[k]!
       let idx := pubIdxNames b k
@@ -1685,7 +1689,7 @@ private def emitRec (b : Block) : CommandElabM Unit := do
           pure ""
       impls := impls.push ("unsafe def " ++ recImplName m ++ " " ++ common ++ " " ++ (← pubArity b k (implicit := true)) ++ " (_ir_self : " ++ typeAt b k idx ++ ") : " ++ app (motive b k) (idx ++ #["_ir_self"]) ++ " := " ++ cases)
     let saved ← get
-    let compiled ← if !able then pure false else try
+    let compiled ← if proven then pure true else if !able then pure false else try
         emit ("mutual\n" ++ String.intercalate "\n" impls.toList ++ "\nend")
         pure true
       catch e =>
@@ -1702,7 +1706,7 @@ private def emitRec (b : Block) : CommandElabM Unit := do
       let idx := pubIdxNames b k
       let self := if b.wf then #["_ir_self.1.1", "_ir_self.1.2"] ++ pubIdxWf b k idx ++ #["_ir_self.2"] else #["_ir_self.1", "_ir_self.2"]
       let rest := elimName b m "rec" ++ " " ++ common ++ " " ++ (← pubArity b k (implicit := true)) ++ " (_ir_self : " ++ typeAt b k idx ++ ") : " ++ app (motive b k) (idx ++ #["_ir_self"]) ++ " := " ++ app ("@" ++ graphName m ++ ".rec") (gargs ++ pubPairIdx b k idx ++ self)
-      let attrs := if compiled then "@[implemented_by " ++ recImplName m ++ ", elab_as_elim] " else "@[elab_as_elim] "
+      let attrs := if compiled && !proven then "@[implemented_by " ++ recImplName m ++ ", elab_as_elim] " else "@[elab_as_elim] "
       emitDef attrs rest
 
 /-- The minor premise of a `Prop` member's recursor at constructor `ci`: the

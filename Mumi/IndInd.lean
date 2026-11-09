@@ -6329,34 +6329,38 @@ def widenWithPeeled (b : Block) (peeled : Array InductiveType) (peeledAt : Array
           withImplicits idxDecls fun idxs =>
             withLocalDeclD `t (mkAppN (mkConst selfName us) (ps ++ idxs)) fun t => do
               publish (idxs ++ #[t]) (mkAppN motives[self]! (idxs ++ #[t]))
-              -- and a companion that can run
+              -- running over the kernel recursor's proven copy (`Mumi.CompileRecursors`), or else
+              -- by a companion, unchecked
+              unless compile do
+                try compileDeclRunning (.defnDecl (← getConstInfoDefn pub)) catch _ => pure ()
               let csName := core.getPrefix ++ `casesOn
               let all := ps ++ motives ++ minors ++ idxs ++ #[t]
-              let ok ← attempt? `Mumi.indind m!"no compiled recursion for `{pub}`" <| do
-                unless ((← getEnv).find? csName).isSome do
-                  throwError "`{csName}` is not there to take the major apart with"
-                unless coreAt.size == 1 do
-                  throwError "the recursion is over {coreAt.size} members at once"
-                let elimLvls := info.levelParams.map Level.param
-                let selfCall := mkAppN (mkConst (pub ++ `impl) elimLvls)
-                  (ps ++ motives ++ minors)
-                let mut caseVals : Array Expr := #[]
-                for q in *...minors.size do
-                  if owner[q]! == self then
-                    caseVals := caseVals.push <| ← selfMinorValue b.numParams memberAt pubRec
-                      (lvl :: us) coreAt motives minors ps minors[q]! ctorOf[q]!
-                      (selfCall? := some selfCall)
-                let decl := Declaration.defnDecl
-                  { name := pub ++ `impl, levelParams := info.levelParams
-                    type := ← mkForallFVars all (mkAppN motives[self]! (idxs ++ #[t]))
-                    value := ← mkLambdaFVars all (mkAppN (mkConst csName elimLvls)
-                      (ps ++ #[motives[self]!] ++ idxs ++ #[t] ++ caseVals))
-                    hints := .opaque, safety := .unsafe }
-                addDecl decl
-                compileDecl decl (logErrors := false)
-                if Lean.isNoncomputable (← getEnv) (pub ++ `impl) then
-                  throwError "the companion did not compile either"
-                Lean.setImplementedBy pub (pub ++ `impl)
+              let ok ← if ← Mumi.isRunning pub then pure none else
+                attempt? `Mumi.indind m!"no compiled recursion for `{pub}`" <| do
+                  unless ((← getEnv).find? csName).isSome do
+                    throwError "`{csName}` is not there to take the major apart with"
+                  unless coreAt.size == 1 do
+                    throwError "the recursion is over {coreAt.size} members at once"
+                  let elimLvls := info.levelParams.map Level.param
+                  let selfCall := mkAppN (mkConst (pub ++ `impl) elimLvls)
+                    (ps ++ motives ++ minors)
+                  let mut caseVals : Array Expr := #[]
+                  for q in *...minors.size do
+                    if owner[q]! == self then
+                      caseVals := caseVals.push <| ← selfMinorValue b.numParams memberAt pubRec
+                        (lvl :: us) coreAt motives minors ps minors[q]! ctorOf[q]!
+                        (selfCall? := some selfCall)
+                  let decl := Declaration.defnDecl
+                    { name := pub ++ `impl, levelParams := info.levelParams
+                      type := ← mkForallFVars all (mkAppN motives[self]! (idxs ++ #[t]))
+                      value := ← mkLambdaFVars all (mkAppN (mkConst csName elimLvls)
+                        (ps ++ #[motives[self]!] ++ idxs ++ #[t] ++ caseVals))
+                      hints := .opaque, safety := .unsafe }
+                  addDecl decl
+                  compileDecl decl (logErrors := false)
+                  if Lean.isNoncomputable (← getEnv) (pub ++ `impl) then
+                    throwError "the companion did not compile either"
+                  Lean.setImplementedBy pub (pub ++ `impl)
               unless compile || ok.isNone do
                 compileDeclRunning (.defnDecl (← getConstInfoDefn pub))
         else

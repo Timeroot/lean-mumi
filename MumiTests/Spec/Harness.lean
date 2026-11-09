@@ -44,7 +44,9 @@ were the restriction lifted:
   not compile and `Mumi.CompileRecursors` does, a block Lean takes included; what runs agrees
   with the kernel, and
   the kernel reduces each to it (`reduce`), as `decide` needs; a member the search finds no
-  value of fails `inhabited`, which a test marks only where the type has none;
+  value of fails `inhabited`, which a test marks only where the type has none; and the code that
+  runs is proven theirs (`proven`): unfolding the eliminators meets no unchecked
+  `implemented_by`, only recursors' copies by structural recursion with `@[csimp]` lemmas;
 * no axiom in any of it, but `propext` in an `injEq` and `IR.mahlo` under
   `mumi.mahlo`.
 
@@ -66,7 +68,7 @@ open Lean Elab Command Term Meta
 /-- The kinds of claim the specification makes: what a test marks known to fail. -/
 inductive Claim where
   | types | ctors | recursor | rules | recOnForm | casesOnForm | injEq | cases | induction | decoders | axioms | gap
-  | sizeOf | ctorIndex | discr | inject | matching | evalCases | evalRec | reduce | inhabited
+  | sizeOf | ctorIndex | discr | inject | matching | evalCases | evalRec | reduce | inhabited | proven
   deriving BEq, Inhabited
 
 def Claim.all : Array (Name × Claim) :=
@@ -74,7 +76,8 @@ def Claim.all : Array (Name × Claim) :=
     (`casesOn, .casesOnForm), (`injEq, .injEq), (`cases, .cases), (`induction, .induction),
     (`decoders, .decoders), (`axioms, .axioms), (`gap, .gap),
     (`sizeOf, .sizeOf), (`ctorIdx, .ctorIndex), (`discr, .discr), (`inject, .inject), (`matching, .matching),
-    (`evalCases, .evalCases), (`evalRec, .evalRec), (`reduce, .reduce), (`inhabited, .inhabited)]
+    (`evalCases, .evalCases), (`evalRec, .evalRec), (`reduce, .reduce), (`inhabited, .inhabited),
+    (`proven, .proven)]
 
 instance : ToString Claim where
   toString c := ((Claim.all.find? (·.2 == c)).map (·.1.toString)).getD "?"
@@ -1453,9 +1456,15 @@ private def eliminate (elim x : Name) (v : Expr) (block : Values) : MetaM (Optio
 
 /-- Computing with each data member's eliminators: `X.casesOn` compiles and runs, as Lean's own
 does, and so do `X.rec` and `X.recOn`, which Lean alone does not compile, on a value of each constructor
-the search finds; what runs is what the kernel reduces it to. -/
+the search finds; what runs is what the kernel reduces it to.  Their compiled code is proven theirs:
+no unchecked `implemented_by` is met on the way. -/
 private def computing (r : Run) (m : Member) (block : Values) :
     TermElabM Unit := do
+  -- the eliminators' compiled code proven theirs
+  let seen ← IO.mkRef {}
+  for elim in [`casesOn, `rec] do
+    for (n, impl) in ← Mumi.uncheckedUnder (m.name ++ elim) seen do
+      problem r .proven m!"`{m.name ++ elim}` runs on `{n}`, implemented by `{impl}` unchecked"
   let ctors := ((block.ctors.find? (·.1 == m.name)).map (·.2)).getD #[]
   let report := mumi.spec.showComputed.get (← getOptions)
   let mut found := false

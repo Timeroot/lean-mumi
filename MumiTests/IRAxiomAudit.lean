@@ -27,8 +27,13 @@ run_meta do
     -- `injEq` is stated by `propext` from `inj`, as Lean states its own, whether
     -- the constructor is the kernel's or a definition over the encoding
     let stockInjectivity := n.getString! == "injEq"
+    -- a compiled copy's `@[csimp]` lemma `@r = @r._mumi_impl` (`Mumi.CompileRecursors`) is an
+    -- equation of functions, so by `funext`, as Lean's own `@[csimp]` lemmas are; nothing but the
+    -- code generator reads it
+    let csimpLemma := n.getString! == "_mumi_impl_eq"
     for a in axioms do
-      unless (isLower && a == ``IR.mahlo) || (stockInjectivity && a == ``propext) do
+      unless (isLower && a == ``IR.mahlo) || (stockInjectivity && a == ``propext) ||
+          (csimpLemma && a == ``Quot.sound) do
         throwError "Unexpected axiom {a} in generated IR declaration {n}"
     if axioms.contains ``IR.mahlo then mahloUsers := mahloUsers + 1
   unless mahloUsers > 0 do throwError "IR audit missed the lower mode"
