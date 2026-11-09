@@ -6,6 +6,7 @@ Authors: Alex Meiburg
 module
 
 public meta import Mumi.Options
+public meta import Mumi.CompileRecursors
 public meta import Mumi.Elab
 public meta import Mumi.Rescue
 public meta import Mumi.IR.Frontend
@@ -127,8 +128,7 @@ meta def retryIfWithoutRecursor (before : Command.State) (elems : Array Syntax) 
 `inductive`/`def` block tries stock Lean first and falls to the IR frontend; an
 all-`inductive` block goes to the heterogeneous and induction-inductive routes;
 everything else is deferred to Lean's own elaborator. -/
-@[command_elab Lean.Parser.Command.«mutual»]
-meta def elabMutualHeterogeneous : CommandElab := fun stx => do
+meta def elabMutualHeterogeneousCore : CommandElab := fun stx => do
   unless mumi.enabled.get (← getOptions) do
     throwUnsupportedSyntax
   let elems := stx[1].getArgs
@@ -221,5 +221,13 @@ open Lean Elab Tactic in
   if ty.hasExprMVar then throwError "ir_kernel_rfl: the goal has metavariables{indentExpr ty}"
   g.assign (← Meta.mkAuxTheorem ty (← Meta.mkEqRefl lhs))
   replaceMainGoal []
+
+/-- `elabMutualHeterogeneousCore`, then the recursors of what it declared given compiled
+companions (`Mumi.CompileRecursors`). -/
+@[command_elab Lean.Parser.Command.«mutual»]
+meta def elabMutualHeterogeneous : CommandElab := fun stx => do
+  let before ← getEnv
+  elabMutualHeterogeneousCore stx
+  try liftTermElabM (compileSince before) catch _ => pure ()
 
 end Mumi

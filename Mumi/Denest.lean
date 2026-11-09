@@ -675,7 +675,7 @@ private def addDirections (levelParams : List Name) (ds : Array (Name × Expr ×
     for i in *...ds.size do Lean.setImplementedBy ds[i]!.1 implNames[i]!
   catch _ =>
     setEnv saved
-  for d in decls do compileDecl d (logErrors := false)
+  for d in decls do Mumi.compileDeclRunning d
 
 /-- What one member's way back needs: the original's recursor read at this
 member's parameters, with a motive for every copy one pass can settle and `unit`

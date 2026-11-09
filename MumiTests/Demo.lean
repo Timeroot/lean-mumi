@@ -590,7 +590,7 @@ refuses the block, because `R`'s arity names its siblings.
 
 namespace TwoHosts
 
-mumi_spec (xfail := [evalRec])
+mumi_spec
 mutual
 inductive C : Type where
   | nil : C
@@ -797,7 +797,7 @@ them and a delaborator shows the original.
 
 namespace NestProp
 
-mumi_spec (xfail := [evalCases, evalRec])
+mumi_spec
 inductive T : Type where
   | mk1 : T
   | mkT (h : Nonempty T) : T
@@ -1022,7 +1022,7 @@ and goes through the erasure.
 
 namespace FunIndex
 
-mumi_spec (xfail := [evalRec])
+mumi_spec
 mutual
 inductive Ctx : Type where
   | nil : Ctx

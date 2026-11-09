@@ -6358,7 +6358,7 @@ def widenWithPeeled (b : Block) (peeled : Array InductiveType) (peeledAt : Array
                   throwError "the companion did not compile either"
                 Lean.setImplementedBy pub (pub ++ `impl)
               unless compile || ok.isNone do
-                compileDecl (.defnDecl (← getConstInfoDefn pub)) (logErrors := false)
+                compileDeclRunning (.defnDecl (← getConstInfoDefn pub))
         else
           publish major (sub concl)
 

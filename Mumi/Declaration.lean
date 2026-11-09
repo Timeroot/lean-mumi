@@ -6,6 +6,7 @@ Authors: Alex Meiburg
 module
 
 public meta import Mumi.Options
+public meta import Mumi.CompileRecursors
 public meta import Mumi.Elab
 public meta import Mumi.Rescue
 public meta import Lean.Elab.Declaration
@@ -99,6 +100,7 @@ meta def elabDeclarationRescuingNested : CommandElab := fun stx => do
   -- that `def`s keep their incremental elaboration
   unless stx[1].getKind == ``Lean.Parser.Command.«inductive» do
     throwUnsupportedSyntax
+  let before ← getEnv
   -- denesting either makes the block induction-inductive, which `Mumi.IndInd`
   -- takes, or heterogeneous, which `Mumi.Lowering` takes
   rescuing (elabDeclaration stx) #[
@@ -109,5 +111,7 @@ meta def elabDeclarationRescuingNested : CommandElab := fun stx => do
       elabHeterogeneousInductive #[stx] (requireHeterogeneous := true)),
     ("the induction-inductive retry",
       IndInd.elabNestedInductive #[stx] (requireDeriving := false))]
+  -- what it declared, its recursors running (`Mumi.CompileRecursors`)
+  try liftTermElabM (compileSince before) catch _ => pure ()
 
 end Mumi

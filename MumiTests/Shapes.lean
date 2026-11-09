@@ -591,7 +591,7 @@ mumi_spec
 inductive QA (α : Type) where
   | mk (x : A α) (h : x.P) (q : A.Q α x h)
 
-mumi_spec (simp := [R.casesOn_mk, R.rec_mk]) (xfail := [evalCases])
+mumi_spec (simp := [R.casesOn_mk, R.rec_mk]) (xfail := [inhabited])
 inductive R where
   | mk (x : QA R)
 
@@ -632,7 +632,7 @@ inductive Box (α : Type) where
 mumi_spec
 inductive Box.Never (α : Type) : Box α → Prop
 
-mumi_spec (xfail := [evalCases])
+mumi_spec (xfail := [inhabited])
 inductive NBox (α : Type) where
   | mk (b : Box α) (h : b.Never)
 

@@ -384,7 +384,7 @@ neither erasure nor lowering runs.  `A.rec` is still the block's: a motive at
 
 namespace Separates
 
-mumi_spec (xfail := [evalRec])
+mumi_spec
 mutual
 inductive A : Type 1 where
   | tip

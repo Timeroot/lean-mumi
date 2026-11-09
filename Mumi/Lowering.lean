@@ -6,6 +6,7 @@ Authors: Alex Meiburg
 module
 
 public import Lean.Meta.Constructions
+public import Mumi.CompileRecursors
 public import Lean.Meta.SizeOf
 import all Lean.Meta.SizeOf
 import Lean.Meta.Constructions.CtorIdx
@@ -509,7 +510,7 @@ def addDef (name : Name) (levelParams : List Name) (type value : Expr)
   let decl := Declaration.defnDecl { name, levelParams, type, value, hints, safety := .safe }
   addDecl decl
   if compile then
-    compileDecl decl (logErrors := false)
+    Mumi.compileDeclRunning decl
 
 /-- Run `act`; if it throws, restore the environment and continue without it. -/
 def attempt? {m : Type → Type} [Monad m] [MonadEnv m] [MonadExcept Exception m]
@@ -669,6 +670,8 @@ def addInd (levelParams : List Name) (numParams : Nat) (indTypes : Array Inducti
       setEnv res.mainEnv
       k := k + 1
   Lean.compileDecls names
+  -- its recursors running, before anything is compiled over them (`Mumi.CompileRecursors`)
+  if let some n := names[0]? then Mumi.ensureRecCompanions (mkConst (n ++ `rec))
   let env ← getEnv
   let hasEq   := env.contains ``Eq
   let hasHEq  := env.contains ``HEq
@@ -2136,7 +2139,7 @@ private def emitNativeImpls (b : Block) : TermElabM Unit := do
   -- leaves anything else `noncomputable`, as its own `rec` is
   let compileAliases : TermElabM Unit := do
     for i in *...b.size do
-      Lean.compileDecl (.defnDecl (← getConstInfoDefn (b.recName i))) (logErrors := false)
+      Mumi.compileDeclRunning (.defnDecl (← getConstInfoDefn (b.recName i)))
   -- an all-`Prop` homogeneous block computes nothing, so it needs no
   -- implementation
   if b.members.all (·.isProp) then

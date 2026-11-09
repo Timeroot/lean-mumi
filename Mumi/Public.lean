@@ -110,7 +110,7 @@ def restate (src dst : Name) (motiveAt : Option (Nat × Name) := none) (simp := 
     if reducible then setReducibleAttribute dst
     -- compiled where the original is, so that a use of the restatement runs
     unless isNoncomputable env src do
-      try compileDecl (.defnDecl (← getConstInfoDefn dst)) (logErrors := false) catch _ => pure ()
+      try compileDeclRunning (.defnDecl (← getConstInfoDefn dst)) catch _ => pure ()
   modifyEnv fun env => addProtected env dst
   if simp then
     let simpAttr ← ofExcept <| getAttributeImpl (← getEnv) `simp
@@ -1508,7 +1508,7 @@ def addWidenedRecs (np : Nat) (written : Array Name) (cores : Array (Name × Nam
       addDef w recLps type value (compile := false)
       -- compiled where what it is over is, so that a use of it runs
       unless isNoncomputable (← getEnv) c do
-        try compileDecl (.defnDecl (← getConstInfoDefn w)) (logErrors := false) catch _ => pure ()
+        try compileDeclRunning (.defnDecl (← getConstInfoDefn w)) catch _ => pure ()
     markElabAsElim w
   let wideNames := dataFirst.filterMap fun q => coreAt[q]!.map (·.2)
   unless trips.isEmpty do

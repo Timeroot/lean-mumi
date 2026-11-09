@@ -40,9 +40,11 @@ were the restriction lifted:
   whose index is a constructor of a data member, at a type the check declares for the purpose;
 * each decoder of an induction-recursion, as written, and its equations;
 * computing: each data member's `X.casesOn` compiles and runs, as Lean's does, on a value of
-  each constructor a small search finds, and so do `X.rec` and `X.recOn`, which Lean does not
-  compile (not claimed of a block Lean takes on its own); what runs agrees with the kernel, and
-  the kernel reduces each to it (`reduce`), as `decide` needs;
+  each constructor a small search finds, and so do `X.rec` and `X.recOn`, which Lean alone does
+  not compile and `Mumi.CompileRecursors` does, a block Lean takes included; what runs agrees
+  with the kernel, and
+  the kernel reduces each to it (`reduce`), as `decide` needs; a member the search finds no
+  value of fails `inhabited`, which a test marks only where the type has none;
 * no axiom in any of it, but `propext` in an `injEq` and `IR.mahlo` under
   `mumi.mahlo`.
 
@@ -64,7 +66,7 @@ open Lean Elab Command Term Meta
 /-- The kinds of claim the specification makes: what a test marks known to fail. -/
 inductive Claim where
   | types | ctors | recursor | rules | recOnForm | casesOnForm | injEq | cases | induction | decoders | axioms | gap
-  | sizeOf | ctorIndex | discr | inject | matching | evalCases | evalRec | reduce
+  | sizeOf | ctorIndex | discr | inject | matching | evalCases | evalRec | reduce | inhabited
   deriving BEq, Inhabited
 
 def Claim.all : Array (Name × Claim) :=
@@ -72,7 +74,7 @@ def Claim.all : Array (Name × Claim) :=
     (`casesOn, .casesOnForm), (`injEq, .injEq), (`cases, .cases), (`induction, .induction),
     (`decoders, .decoders), (`axioms, .axioms), (`gap, .gap),
     (`sizeOf, .sizeOf), (`ctorIdx, .ctorIndex), (`discr, .discr), (`inject, .inject), (`matching, .matching),
-    (`evalCases, .evalCases), (`evalRec, .evalRec), (`reduce, .reduce)]
+    (`evalCases, .evalCases), (`evalRec, .evalRec), (`reduce, .reduce), (`inhabited, .inhabited)]
 
 instance : ToString Claim where
   toString c := ((Claim.all.find? (·.2 == c)).map (·.1.toString)).getD "?"
@@ -1265,6 +1267,13 @@ private unsafe def evalNatImpl (e : Expr) : MetaM Nat := Meta.evalExpr Nat (mkCo
 /-- The value of a closed `e : Nat`, as compiled code computes it. -/
 @[implemented_by evalNatImpl] private opaque evalNat (e : Expr) : MetaM Nat
 
+/-- What the search knows of the block: each member's constructors, and the decoders' equations
+at constructors. -/
+structure Values where
+  ctors : Array (Name × Array Name)
+  /-- With whether the kernel takes each by `rfl`: then a value of one side is one of the other. -/
+  eqns : Array (Name × Bool)
+
 /-- `want` and `have_` made one, applications of one constant: a bare variable in `want` set to
 the argument there, the rest unified.  Setting it unchecked saves unfolding a decoder to see an
 index's type; it is well typed, as `have_` is, argument by argument. -/
@@ -1286,7 +1295,7 @@ takes one (and keeps what it assigned).  A sort has `True`, `Nat` or `PUnit`; a 
 `True.intro`, `rfl` or a decided proof; a type outside the block its `default`; and any
 inductive (or name for one, or member of the block) a constructor whose result unifies, its
 fields searched in turn, backtracking.  `fuel` bounds the depth, `budget` the steps. -/
-private partial def search (block : Array (Name × Array Name)) (budget : IO.Ref Nat) (ty : Expr)
+private partial def search (block : Values) (budget : IO.Ref Nat) (ty : Expr)
     (fuel : Nat) (k : Expr → MetaM Bool) : MetaM Bool := do
   if (← budget.get) == 0 then return false
   budget.modify (· - 1)
@@ -1314,7 +1323,7 @@ private partial def search (block : Array (Name × Array Name)) (budget : IO.Ref
     if decided then if ← offer (← mkDecideProof ty) then return true
   if ty.isConstOf ``Nat then if ← offer (mkNatLit 0) then return true
   let .const h us := ty.getAppFn | return false
-  let own := block.find? (·.1 == h)
+  let own := block.ctors.find? (·.1 == h)
   if own.isNone then
     let dflt ← try
         let u ← getLevel ty
@@ -1328,8 +1337,26 @@ private partial def search (block : Array (Name × Array Name)) (budget : IO.Ref
     | some (_, cs) => pure (some cs)
     | none => writtenCtors? h
   let some ctors := ctors? | do
-    -- a definition, a decoder's equation say: unfolded once, if that is soon done
-    -- a timeout is a runtime exception, which `try` alone lets through
+    -- a decoder at a constructor: its equation there, the value carried across it (under
+    -- `mumi.mahlo` a decoder is well-founded, and unfolding it gets stuck in the encoding)
+    for (q, byRfl) in block.eqns do
+      let s ← saveState
+      let pf ← mkConstWithFreshMVarLevels q
+      let (ms, _, body) ← forallMetaTelescope (← inferType pf)
+      let some (_, lhs, rhs) := body.eq? | continue
+      unless lhs.getAppFn.isConstOf h do continue
+      if ← (try unifyArgs lhs ty catch _ => pure false) then
+        -- uncast first, where the kernel takes the equation by `rfl`: a cast it cannot see through
+        -- stops it reducing what is built on the value; but at closed arguments its check may not
+        -- find what it found at variables, and the value as a whole is checked
+        let across (v : Expr) : MetaM Bool := do
+          if byRfl then if ← offer v then return true
+          offer (← mkEqMPR (mkAppN pf ms) v)
+        if ← search block budget rhs (fuel - 1) across then
+          return true
+      s.restore
+    -- any other definition: unfolded, if that is soon done (a timeout is a runtime exception,
+    -- which `try` alone lets through)
     let ty' ← tryCatchRuntimeEx (withTheReader Core.Context ({ · with maxHeartbeats := 200000 * 1000 }) (whnfD ty))
       fun _ => pure ty
     if ty' == ty then return false
@@ -1348,36 +1375,46 @@ private partial def search (block : Array (Name × Array Name)) (budget : IO.Ref
   return false
 
 /-- Fills the fields `ms` from the `i`-th on by the search, then asks `done`; backtracks. -/
-private partial def fillFrom (block : Array (Name × Array Name)) (budget : IO.Ref Nat) (ms : Array Expr)
+private partial def fillFrom (block : Values) (budget : IO.Ref Nat) (ms : Array Expr)
     (i : Nat) (fuel : Nat) (done : MetaM Bool) : MetaM Bool := do
   let some m := ms[i]? | done
   if ← m.mvarId!.isAssigned then return ← fillFrom block budget ms (i + 1) fuel done
   search block budget (← inferType m) fuel fun v => do
-    unless ← isDefEq m v do return false
+    -- found for its type, which may be so only to the kernel (a decoder's equation)
+    m.mvarId!.assign v
     fillFrom block budget ms (i + 1) fuel done
 end
 
 /-- A closed value of `ty`, if the search finds one. -/
-private def inhabit (ty : Expr) (fuel : Nat) (block : Array (Name × Array Name)) : MetaM (Option Expr) := do
+private def inhabit (ty : Expr) (fuel : Nat) (block : Values) : MetaM (Option Expr) := do
   let out ← IO.mkRef none
   let budget ← IO.mkRef 500
   discard <| search block budget ty fuel fun v => do out.set (some v); pure true
   out.get
 
 /-- A value of constructor `c` of a member, if the search finds one, at each universe one. -/
-private def valuesOf (c : Name) (block : Array (Name × Array Name)) : MetaM (Option Expr) := do
+private def valuesOf (c : Name) (block : Values) : MetaM (Option Expr) := do
   let some ci := (← getEnv).find? c | return none
   let us := ci.levelParams.map fun _ => Level.one
   let (ms, _, _) ← forallMetaTelescope (ci.instantiateTypeLevelParams us)
   let budget ← IO.mkRef 500
-  unless ← fillFrom block budget ms 0 3 (pure true) do return none
+  -- a value the kernel takes: what the search found may be well typed only to `Meta`
+  let kernelTakes : MetaM Bool := do
+    let v ← instantiateMVars (mkAppN (mkConst c us) ms)
+    if v.hasMVar then return false
+    let ty ← inferType v
+    let decl := Declaration.defnDecl
+      { name := `_spec_value, levelParams := [], type := ty, value := v, hints := .opaque, safety := .safe }
+    let opts := maxHeartbeats.set (← getOptions) 20000
+    return Kernel.Environment.addDecl (← getEnv).toKernelEnv opts decl matches .ok _
+  unless ← fillFrom block budget ms 0 3 kernelTakes do return none
   let v ← instantiateMVars (mkAppN (mkConst c us) ms)
   return if v.hasMVar then none else some v
 
 /-- The eliminator `elim` of member `x` applied to the value `v`, into `Nat`: each motive
 constant (`True` where it is a proposition's), each minor premise one more than the sum of
 what it is given in `Nat`. -/
-private def eliminate (elim x : Name) (v : Expr) (block : Array (Name × Array Name)) : MetaM (Option Expr) := do
+private def eliminate (elim x : Name) (v : Expr) (block : Values) : MetaM (Option Expr) := do
   let ci ← getConstInfo elim
   let ty := ci.instantiateTypeLevelParams (ci.levelParams.map fun _ => Level.one)
   let names := ty.getForallBinderNames.toArray
@@ -1415,19 +1452,17 @@ private def eliminate (elim x : Name) (v : Expr) (block : Array (Name × Array N
   return if e.hasMVar then none else some e
 
 /-- Computing with each data member's eliminators: `X.casesOn` compiles and runs, as Lean's own
-does, and so do `X.rec` and `X.recOn`, which Lean's own do not, on a value of each constructor
+does, and so do `X.rec` and `X.recOn`, which Lean alone does not compile, on a value of each constructor
 the search finds; what runs is what the kernel reduces it to. -/
-private def computing (r : Run) (m : Member) (block : Array (Name × Array Name)) (native : Bool) :
+private def computing (r : Run) (m : Member) (block : Values) :
     TermElabM Unit := do
-  let ctors := ((block.find? (·.1 == m.name)).map (·.2)).getD #[]
+  let ctors := ((block.ctors.find? (·.1 == m.name)).map (·.2)).getD #[]
   let report := mumi.spec.showComputed.get (← getOptions)
   let mut found := false
   for c in ctors do
     let some v ← valuesOf c block | continue
     found := true
     for (elim, claim) in [(`casesOn, Claim.evalCases), (`rec, .evalRec), (`recOn, .evalRec)] do
-      -- Lean's own recursors are not compiled
-      if native && claim == .evalRec then continue
       let elim := m.name ++ elim
       unless (← getEnv).contains elim do continue
       let some e ← eliminate elim m.name v block
@@ -1452,7 +1487,7 @@ private def computing (r : Run) (m : Member) (block : Array (Name × Array Name)
           unless Kernel.Environment.addDecl (← getEnv).toKernelEnv opts decl matches .ok _ do
             problem r .reduce m!"`{elim}` at{indentExpr v}\ncomputes {n}, which the kernel does not reduce it to"
   unless found || ctors.isEmpty do
-    problem r .evalCases m!"no value of `{m.name}` was found to compute with"
+    problem r .inhabited m!"no value of `{m.name}` was found to compute with"
 
 /-! ## The whole block -/
 
@@ -1759,6 +1794,14 @@ def specify (r : Run) (elems : Array Syntax) (sectionVars : Array Expr) (native 
       unless nested.contains m do nested := nested ++ (← withSiblings m).filter (!nested.contains ·)
   let b : Block := { members, tys, params, uniform }
   -- the constructors, as Lean's behave
+  let allCtors := members.map fun m => (m.name, m.decl[4].getArgs.map (m.name ++ ·[3].getId))
+  let mut eqns := #[]
+  for d in defs do
+    for (_, cs) in allCtors do
+      for c in cs do
+        let q := ruleName (ns ++ d[1][1][0].getId) c
+        if let some ci := (← getEnv).find? q then eqns := eqns.push (q, ← kernelRfl ci.type)
+  let values : Values := { ctors := allCtors, eqns }
   for k in data do
     let m := members[k]!
     for c in m.decl[4].getArgs do
@@ -1770,7 +1813,7 @@ def specify (r : Run) (elems : Array Syntax) (sectionVars : Array Expr) (native 
     ctorIdxRules r m params
     discrimination r m params
     matchingAtIndex r m params tys[k]!
-    computing r m (members.map fun m => (m.name, m.decl[4].getArgs.map (m.name ++ ·[3].getId))) native
+    computing r m values
   for k in [:members.size] do
     matching r members[k]! params tys[k]!
   -- a `Prop` member alone eliminates as Lean lets it; beside others, into
