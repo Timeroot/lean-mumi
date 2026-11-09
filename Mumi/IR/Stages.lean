@@ -69,6 +69,17 @@ noncomputable def pack (i : I) (children : ∀ j, r j i → Acc r j) (s : S)
 
 variable (wf : WellFounded r)
 
+/-- A field is lowered into the family its parent's accessibility proof builds,
+the reflection axiom's.  That proof does not reduce, so neither does a
+decoder below a closed value's top layer (the recursors recurse on `Wf`
+instead, and do).  Handing children a proof that *does* reduce -- say
+`Acc.intro` unfolded a literal `n` deep, uniform in the child -- breaks every
+open-term decoder equation: iota on the parent's `build` hands a child the
+recursor term `Acc.rec _ j (children j h)`, not `build j _`, and the kernel
+normalises a recursor's major before comparing, so that side reduces while
+the variable's own `Acc.rec _ j a.access` does not.  Both stuck, proof
+irrelevance equates them; that is all that makes `El_pi` definitional.
+(Tried 2026-11-09: `El_pi` fails in the kernel and in `Meta`.) -/
 noncomputable def lower {i : I} (s : S) (a : U sig r s) (h : r a.stage i) :
     Pred r i (fun j _ => build sig r j (wf.apply j)) s := ⟨a.stage, h, a.code⟩
 
