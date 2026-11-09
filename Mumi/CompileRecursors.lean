@@ -35,12 +35,15 @@ open Lean Meta
 
 namespace Mumi
 
-/-- The name of the compiled companion of recursor `r`. -/
-def recImplName (r : Name) : Name := r ++ `_mumi_impl
+/-- The name of the compiled companion of `r`: private to this module where `r` is imported, as
+every module that needs one makes its own (an imported constant takes no `implemented_by`). -/
+def recImplName (env : Environment) (r : Name) : Name :=
+  if env.isImportedConst r then mkPrivateName env (r ++ `_mumi_impl) else r ++ `_mumi_impl
 
 /-- The companion of the recursor `rv`, its own recursors (`recs`) called through their
 companions: `J.casesOn` at the major premise, each case the rule there. -/
 def recCompanion (rv : RecursorVal) (recs : Array Name) : MetaM Expr := do
+  let env ← getEnv
   let us := rv.levelParams.map mkLevelParam
   forallTelescope (rv.type) fun xs body => do
     let np := rv.numParams
@@ -61,7 +64,7 @@ def recCompanion (rv : RecursorVal) (recs : Array Name) : MetaM Expr := do
     let casesInfo ← getConstInfo cases
     let casesLvls := if casesInfo.levelParams.length == jus.length + 1 then lvl :: jus else jus
     let swap (e : Expr) : Expr := e.replace fun
-      | .const n ls => if recs.contains n then some (.const (recImplName n) ls) else none
+      | .const n ls => if recs.contains n then some (.const (recImplName env n) ls) else none
       | _ => none
     let mut minors := #[]
     for c in jinfo.ctors do
@@ -73,11 +76,13 @@ def recCompanion (rv : RecursorVal) (recs : Array Name) : MetaM Expr := do
         #[major] ++ minors)
     mkLambdaFVars xs value
 
-/-- Compiled companions for the recursors of the kernel blocks among `recs` (grouped by
-block), each wired to its recursor by `implemented_by`. -/
+/-- Compiled companions for the recursors `rvs` of one kernel block, each wired to its
+recursor by `implemented_by` where the recursor is this module's. -/
 def compileRecursorGroup (rvs : Array RecursorVal) : MetaM Unit := do
   let names := rvs.map (·.name)
   let saved ← getEnv
+  let recImplName := recImplName saved
+  if rvs.all (saved.contains <| recImplName ·.name) then return
   try
     let mut defns : List DefinitionVal := []
     for rv in rvs do
@@ -94,7 +99,8 @@ def compileRecursorGroup (rvs : Array RecursorVal) : MetaM Unit := do
     for rv in rvs do
       if (← Compiler.LCNF.getImpureSignature? (recImplName rv.name)).isNone then
         throwError "the companion of `{rv.name}` did not compile"
-    for rv in rvs do Lean.setImplementedBy rv.name (recImplName rv.name)
+    for rv in rvs do
+      unless saved.isImportedConst rv.name do Lean.setImplementedBy rv.name (recImplName rv.name)
   catch _ =>
     setEnv saved
 
@@ -104,7 +110,7 @@ def ensureRecCompanions (e : Expr) : MetaM Unit := do
   for n in e.getUsedConstants do
     let env ← getEnv
     let some (.recInfo rv) := env.find? n | continue
-    if (Compiler.getImplementedBy? env n).isSome then continue
+    if (Compiler.getImplementedBy? env n).isSome || env.contains (recImplName env n) then continue
     let some first := rv.all.head? | continue
     let some (.inductInfo ii) := env.find? first | continue
     let mut names := rv.all.map (· ++ `rec)
@@ -113,6 +119,28 @@ def ensureRecCompanions (e : Expr) : MetaM Unit := do
       | some (.recInfo v) => some v
       | _ => none
     compileRecursorGroup rvs
+
+/-- Where definition `d` is over an imported recursor, which takes no `implemented_by`: `d`
+implemented by itself with the recursor's companion in its place. -/
+def implementOverImported (d : DefinitionVal) : MetaM Unit := do
+  let env ← getEnv
+  let imported := d.value.getUsedConstants.filter fun n =>
+    env.isImportedConst n && (match env.find? n with | some (.recInfo _) => true | _ => false) && (Compiler.getImplementedBy? env n).isNone
+  if imported.isEmpty || (Compiler.getImplementedBy? env d.name).isSome then return
+  let env ← getEnv
+  unless imported.all (env.contains <| recImplName env ·) do return
+  let impl := d.name ++ `_mumi_impl
+  let value := d.value.replace fun
+    | .const n ls => if imported.contains n then some (.const (recImplName env n) ls) else none
+    | _ => none
+  let saved ← getEnv
+  try
+    let decl := Declaration.defnDecl { d with name := impl, value, hints := .opaque, safety := .unsafe }
+    addDecl decl
+    compileDecl decl (logErrors := false)
+    if (← Compiler.LCNF.getImpureSignature? impl).isNone then throwError "no companion"
+    Lean.setImplementedBy d.name impl
+  catch _ => setEnv saved
 
 /-- What `e` is over made to run first: its recursors given companions, and each definition it
 uses that was declared without being compiled compiled, as far down as that goes. -/
@@ -129,16 +157,26 @@ partial def prepareCompile (e : Expr) (seen : IO.Ref NameSet) : MetaM Unit := do
     if (← Compiler.LCNF.getImpureSignature? n).isSome then continue
     if (Compiler.getImplementedBy? env n).isSome then continue
     prepareCompile d.value seen
+    implementOverImported d
     try compileDecl (.defnDecl d) (logErrors := false) catch _ => pure ()
 
 /-- `compileDecl`, what its definitions are over made to run first (`prepareCompile`). -/
 def compileDeclRunning (decl : Declaration) : MetaM Unit := do
   let seen ← IO.mkRef {}
   match decl with
-  | .defnDecl d => prepareCompile d.value seen
+  | .defnDecl d =>
+    prepareCompile d.value seen
+    implementOverImported d
   | .mutualDefnDecl ds => for d in ds do prepareCompile d.value seen
   | _ => pure ()
   compileDecl decl (logErrors := false)
+
+/-- The definition `name` compiled (`compileDeclRunning`), and `noncomputable` only if that fails. -/
+def compileOrNoncomputable (name : Name) : MetaM Unit := do
+  if let some (.defnInfo d) := (← getEnv).find? name then
+    try compileDeclRunning (.defnDecl d) catch _ => pure ()
+  if (← Compiler.LCNF.getImpureSignature? name).isNone then
+    modifyEnv (addNoncomputable · name)
 
 /-- What the block declared since `before`: each kernel recursor given a compiled companion,
 then each definition that did not compile compiled again, until nothing more does. -/

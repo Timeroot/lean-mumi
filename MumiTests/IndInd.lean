@@ -3867,7 +3867,7 @@ state it at, and denesting would hand back a `Ty14` indexed by a name nobody
 wrote.  Neither has to happen.  `Ctx14` does not mention `Ty14`, so the block
 separates and Lean reads the two declarations in turn. -/
 
-mumi_spec (xfail := [evalRec])
+mumi_spec
 mutual
 inductive Ctx14 : Type where
   | nil : Ctx14

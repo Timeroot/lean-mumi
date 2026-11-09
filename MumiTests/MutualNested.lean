@@ -561,7 +561,7 @@ written block asks for: a motive at `A`, at `B` and at `List B`, the last filled
 
 namespace ListBig
 
-mumi_spec (xfail := [evalRec])
+mumi_spec
 mutual
 inductive A : Type 1 where
   | tip

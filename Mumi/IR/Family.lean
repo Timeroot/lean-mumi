@@ -4845,7 +4845,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
           Lean.addDecl (.thmDecl { name, levelParams := lps, type := statements[t]!, value })
         else
           Lean.Elab.MultiuniverseInductive.addDef name lps statements[t]! value (compile := false)
-          Lean.modifyEnv (Lean.addNoncomputable · name)
+          Mumi.compileOrNoncomputable name
       for t in [:written.size] do
         unless written[t]!.prop do addMember t
       -- where a target's minor premises start among the public ones
@@ -4907,7 +4907,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
             mkLambdaFVars (front ++ majors)
               (Lean.mkAppN (Lean.mkConst (Lean.mkRecName ind) recVs) (args ++ #[mot] ++ kMin ++ majors))
         Lean.Elab.MultiuniverseInductive.addDef name lps stmt value (compile := false)
-        Lean.modifyEnv (Lean.addNoncomputable · name)
+        Mumi.compileOrNoncomputable name
       -- what closes a goal at a minor premise's two readings, the fields' round trips and the
       -- agreements at them in the context
       let proving (goal : Lean.Expr) (s : Lean.TSyntax ``Lean.Parser.Tactic.tacticSeq) : Lean.Elab.TermElabM Lean.Expr := do

@@ -3,6 +3,7 @@ module
 public import Lean
 public import Mumi.IR.Basic
 public import Mumi.Options
+public import Mumi.CompileRecursors
 
 public section
 
@@ -419,6 +420,8 @@ def emit (s : String) : CommandElabM Unit := do
       if let some elim := listed.head? then elimUniverse.modify (·.insert n elim)
       if let some (.inductInfo info) := env.find? n then
         for c in info.ctors do blockConsts.modify (·.insert c)
+        -- its recursors running before anything is compiled over them
+        liftTermElabM (Mumi.ensureRecCompanions (mkConst (n ++ `rec)))
 
 /-- A `def`, `noncomputable` only where the code generator cannot follow: at
 the universe a block is written at every primitive has a run-time

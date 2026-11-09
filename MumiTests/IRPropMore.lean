@@ -305,7 +305,7 @@ end
 namespace Mixed
 set_option mumi.mahlo false
 
-mumi_spec (simp := [Code.casesOn_list, Code.rec_list]) (xfail := [evalRec])
+mumi_spec (simp := [Code.casesOn_list, Code.rec_list])
 mutual
 inductive Code {σ : Type} (n : Nat) : Type where
   | base (s : σ) : Code n
@@ -332,7 +332,7 @@ end Mixed
 
 namespace MixedLower
 
-mumi_spec (simp := [Code.casesOn_list, Code.rec_list]) (xfail := [evalRec])
+mumi_spec (simp := [Code.casesOn_list, Code.rec_list])
 mutual
 inductive Code {σ : Type} (n : Nat) : Type where
   | base (s : σ) : Code n
@@ -359,7 +359,7 @@ recursion over all of it computes.  It computes by `rfl` wherever no field is at
 namespace TwoNested
 set_option mumi.mahlo false
 
-mumi_spec (simp := [U.casesOn_tup, U.rec_tup]) (xfail := [evalRec])
+mumi_spec (simp := [U.casesOn_tup, U.rec_tup])
 mutual
 inductive U : Type where
   | nat : U
@@ -398,7 +398,7 @@ so indexed is not taken yet (`IRFamily`). -/
 
 namespace NestedIndexU
 
-mumi_spec (simp := [Code.rec_list, Code.casesOn_list]) (xfail := [evalCases, evalRec])
+mumi_spec (simp := [Code.rec_list, Code.casesOn_list])
 mutual
 inductive Code : Type where
   | list (cs : List Code) (h : Good cs) : Code
@@ -416,7 +416,7 @@ end NestedIndexU
 namespace NestedIndexL
 set_option mumi.mahlo true
 
-mumi_spec (simp := [Code.rec_list, Code.casesOn_list]) (xfail := [evalCases, evalRec])
+mumi_spec (simp := [Code.rec_list, Code.casesOn_list]) (xfail := [reduce])
 mutual
 inductive Code : Type where
   | list (cs : List Code) (h : Good cs) : Code
