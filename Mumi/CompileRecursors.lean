@@ -86,6 +86,8 @@ partial def uncheckedUnder (n : Name) (seen : IO.Ref NameSet) : MetaM (Array (Na
   if hasCSimp env n || env.isImportedConst n then return #[]
   if let some impl := Compiler.getImplementedBy? env n then return #[(n, impl)]
   let some (.defnInfo d) := env.find? n | return #[]
+  -- a proof is erased, never run, whatever it is defined by
+  if ← isProp d.type then return #[]
   d.value.getUsedConstants.foldlM (init := #[]) fun acc c => return acc ++ (← uncheckedUnder c seen)
 
 /-- `n` runs, and on nothing unchecked (`uncheckedUnder`). -/

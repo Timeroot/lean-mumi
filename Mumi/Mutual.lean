@@ -12,6 +12,7 @@ public meta import Mumi.Rescue
 public meta import Mumi.IR.Frontend
 public meta import Mumi.IR.Family
 public import Mumi.IR.Basic
+public meta import Mumi.IR.RawDef
 public meta import Lean.Elab.Declaration
 public meta import Lean.Elab.Tactic.Basic
 public meta import Lean.Meta.Closure

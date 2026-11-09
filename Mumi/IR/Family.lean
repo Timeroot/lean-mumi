@@ -308,6 +308,8 @@ private def propMembers (b : Block) : Array Nat :=
   (Array.range b.members.size).filter fun i => b.members[i]!.prop
 private def semVar (n : Name) := "_ir_sem_" ++ n.toString
 private def ihVar (n : Name) := "_ir_ih_" ++ n.toString
+/-- The recursion's value at a recursive field, in a step. -/
+private def recVar (n : Name) := "_ir_rec_" ++ n.toString
 private def outField (i : Nat) := "_ir_out" ++ toString i
 private def pArgs (b : Block) := b.params.map (pname ∘ Binder.name)
 /-- The parameters as arguments where an anonymous instance is bound anonymously:
@@ -378,6 +380,10 @@ private def trName (m : Member) := aux m.name "_tr"
 private def rawName (m : Member) := aux m.name "_Raw"
 private def decName (m : Member) := aux m.name "_dec"
 private def goodName (m : Member) := aux m.name "_Good"
+/-- A raw value's well-foundedness along its children, from its certificate. -/
+private def childWfName (m : Member) := aux m.name "_wf"
+/-- A public value's certificate, by cases. -/
+private def certName (m : Member) := aux m.name "_cert"
 private def pubSemName (m : Member) := aux m.name "_sem"
 private def shapeName (m : Member) := aux m.name "_Shape"
 private def shapeLemma (m : Member) := aux m.name "_shape"
@@ -2332,11 +2338,19 @@ transports along the coherence its certificate yields, so at a constructor the
 transport is along an equation whose sides are definitionally equal and
 `Eq.rec` reduces: every decoder equation and iota rule is `rfl`.
 
-The recursion is `Mumi.IR.induction` at a motive quantifying over the raw
-indices and the certificate.  The step reads the constructor's arguments, the
-certificate's shape gives the node, the indices and the sub-certificates as
-equations, and `_ir_X_cast` transports the minor premise across all of them at
-once, which `Eq.rec` again reduces at a constructor.
+The recursion is `Mumi.IR.inductionW` at a motive quantifying over the raw
+indices and the certificate.  It recurses on a raw value's well-foundedness
+along its actual children (`Mumi.IR.Wf`), which `_ir_X_wf` derives from the
+certificate, a constructor's from its fields' -- so at a closed value it is
+literal, and the recursion reduces all the way down, where recursing on the
+stage's accessibility would stop one layer down at the reflection axiom's.
+The step reads the constructor's arguments and the recursion's value at each
+recursive field, the certificate's shape gives the node, the indices and the
+sub-certificates as equations, and `_ir_X_cast` transports the minor premise
+across all of them at once, which `Eq.rec` again reduces at a constructor.
+The certificate is read by cases (`_ir_X_cert`) and the constructors and
+well-foundedness proofs are `raw_def`s, so that no proof on the way is a
+theorem, which `Meta` would not unfold.
 
 Two things keep the reduction tractable.  Every semantic value a constructor
 computes, and every level of a constructor's description, is its own named
@@ -2929,6 +2943,52 @@ private def emitGood (b : Block) : CommandElabM Unit := do
     let arity := arity.map fun x => "{" ++ ((x.toSubstring.drop 1).dropRight 1).toString ++ "}"
     emitL ("theorem " ++ goodName m ++ ".coh " ++ ps ++ " " ++ join arity ++ " {_ir_a : " ++ rawAt b k ++ "} (_ir_h : " ++ withParams b (goodName m) (names ++ #["_ir_a"]) ++ ") {_ir_s : " ++ iAt b k ++ "} (_ir_hs : " ++ iOfArity b k src ++ " = _ir_s) : " ++ decAt b k "_ir_a" ++ "._ir_at = _ir_s := by\n  subst _ir_hs; cases _ir_h <;> rfl")
 
+/-- Each data member's raw values are well-founded along their children
+(`Mumi.IR.Wf`) where certified: by the certificates' recursor into `Prop`, a
+constructor's from its fields' (`Mumi.IR.wfRoll`).  So a closed value's is
+literal, and the recursion on it reduces.  A hidden field has no certificate
+of its own and gets the proof by accessibility, which nothing recurses on. -/
+private def emitWfs (b : Block) : CommandElabM Unit := do
+  let ps ← paramsDecl b
+  let mut motives := #[]
+  for k in [:b.members.size] do
+    let m := b.members[k]!
+    if m.prop then motives := motives.push (untypedLambda (rawArityNames b k ++ #["_ir_h"]) "True")
+    else
+      let g := groupOf b k
+      motives := motives.push (untypedLambda (rawArityNames b k ++ #["_ir_a", "_ir_h"])
+        (par ("Mumi.IR.Wf " ++ sigAt b g ++ " " ++ sortValue b k ++ " _ir_a")))
+  let mut minors := #[]
+  for k in [:b.members.size] do
+    let m := b.members[k]!
+    for c in m.ctors do
+      let r ← rawFields b c (forGood := true)
+      let ihNames := (r.names.filter fun (_, kind) => kind == .cert || kind == .proof).map fun (n, _) => "_ir_ih_" ++ n
+      let binders := r.names.map (·.1) ++ ihNames
+      if m.prop then
+        minors := minors.push (untypedLambda binders "True.intro")
+        continue
+      let g := groupOf b k
+      let mut comps := #[]
+      for f in lowerFields b c do
+        let some (j, _) := f.target | continue
+        if foreign b k j then continue
+        if f.value.isNone then
+          comps := comps.push (par ("fun _ir_position => " ++ app ("_ir_ih_" ++ hVar f.name) (unpacked f.domain "_ir_position")))
+        else
+          comps := comps.push (par ("fun _ir_position => Mumi.IR.wfAll " ++ sigAt b g ++ " _ _"))
+      let mut all := "True.intro"
+      for x in comps.reverse do all := par ("And.intro " ++ x ++ " " ++ all)
+      minors := minors.push (untypedLambda binders (par ("Mumi.IR.wfRoll " ++ sigAt b g ++ " " ++ sortValue b k ++ " _ " ++ all)))
+  for k in dataMembers b do
+    let m := b.members[k]!
+    let (arity, _) ← rawArity b k
+    let names := rawArityNames b k
+    let arity := arity.map fun x => "{" ++ ((x.toSubstring.drop 1).dropRight 1).toString ++ "}"
+    emitL ("raw_def " ++ childWfName m ++ " " ++ ps ++ " " ++ join arity ++ " {_ir_a : " ++ rawAt b k ++ "} (_ir_h : " ++
+      withParams b (goodName m) (names ++ #["_ir_a"]) ++ ") : Mumi.IR.Wf " ++ sigAt b (groupOf b k) ++ " " ++ sortValue b k ++ " _ir_a := " ++
+      app ("@" ++ goodName m ++ ".rec") (pArgs b ++ motives ++ minors ++ names ++ #["_ir_a", "_ir_h"]))
+
 /-! ### The public declarations -/
 
 private def emitLowerPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandElabM Unit := do
@@ -2942,6 +3002,10 @@ private def emitLowerPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandE
         emitL (m.doc ++ "@[reducible] def " ++ m.name.toString ++ " " ++ (← carrierParamsDecl b) ++ " " ++ (← pubArity b k) ++ " : Prop := " ++ withAnonParams b (goodName m) gargs)
         continue
       emitL (m.doc ++ "def " ++ m.name.toString ++ " " ++ (← carrierParamsDecl b) ++ " " ++ (← pubArity b k) ++ " : Type " ++ m.level ++ " := { _ir_a : " ++ app (rawName m) (anonArgs b) ++ " // " ++ withAnonParams b (goodName m) (gargs ++ #["_ir_a"]) ++ " }")
+      -- its certificate, by cases: `Subtype.property` is a theorem, which `Meta`
+      -- does not unfold, and the recursion on a closed value reduces through it
+      let pgargs ← goodIdxPub b k (m.indices.map fun x => mkIdent x.name)
+      emitL ("raw_def " ++ certName m ++ " " ++ ps ++ " " ++ (← pubArity b k (implicit := true)) ++ " (_ir_self : " ++ typeAt b k (pubIdxNames b k) ++ ") : " ++ withParams b (goodName m) (pgargs ++ #["_ir_self.val"]) ++ " := @Subtype.casesOn _ _ (fun _ir_x => " ++ withParams b (goodName m) (pgargs ++ #["_ir_x.val"]) ++ ") _ir_self (fun _ _ir_h => _ir_h)")
       -- the semantics of a public value, at the semantics of its indices
       let idx := pubIdxNames b k
       let sIdx ← m.indices.mapM fun x => do
@@ -2993,7 +3057,7 @@ private def emitLowerPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandE
             raw := raw.push (← lambda f.domain (withParams b (goodName b.members[j]! ++ ".coh") #[par v ++ ".property", hs]))
             unless f.hiddenArg do gargs := gargs.push raw.back!
           if f.value.isNone then
-            gargs := gargs.push (← lambda f.domain (par v ++ ".property"))
+            gargs := gargs.push (← lambda f.domain (withParams b (certName b.members[j]!) #[v]))
           else if !f.hiddenArg then
             gargs := gargs.push (← lambda f.domain "rfl")
         else
@@ -3004,7 +3068,8 @@ private def emitLowerPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandE
       if m.prop then
         emitL (c.doc ++ "theorem " ++ m.name.toString ++ "." ++ c.name.toString ++ " " ++ (← pubParamsDecl b) ++ " " ++ (← ctorDecl c) ++ " : " ++ typeAt b k result ++ " := " ++ app (goodName m ++ "." ++ c.name.toString) gargs)
         continue
-      emitDefL c.doc (m.name.toString ++ "." ++ c.name.toString ++ " " ++ (← pubParamsDecl b) ++ " " ++ (← ctorDecl c) ++ " : " ++ typeAt b k result ++ " := ⟨" ++ withParams b (rawName m ++ "." ++ c.name.toString) raw ++ ", " ++ app (goodName m ++ "." ++ c.name.toString) gargs ++ "⟩")
+      -- its certificate is a proof the recursion reduces through: not abstracted into a theorem
+      emitL (c.doc ++ "raw_def " ++ m.name.toString ++ "." ++ c.name.toString ++ " " ++ (← pubParamsDecl b) ++ " " ++ (← ctorDecl c) ++ " : " ++ typeAt b k result ++ " := ⟨" ++ withParams b (rawName m ++ "." ++ c.name.toString) raw ++ ", " ++ app (goodName m ++ "." ++ c.name.toString) gargs ++ "⟩")
       emitL ("theorem " ++ rawLemma m c ++ " " ++ ps ++ " " ++ (← fieldsDecl c) ++ " : " ++ par (ctorApp b k ci (fieldNames c)) ++ ".val = " ++ withParams b (rawName m ++ "." ++ c.name.toString) raw ++ " := Eq.trans rfl rfl")
       -- its semantics is its piece at its fields' semantics: definitional at
       -- variables, which is where the kernel checks it, and an instance of
@@ -3228,6 +3293,7 @@ private def emitSteps (b : Block) (g : Nat) : CommandElabM Unit := do
       -- the arguments, in the predecessor world
       let mut comps := #[]
       let mut names := #[]
+      let mut recs := #[]
       let mut psrc : Array Source := #[]
       -- a plain field is a box in the predecessor world; what follows reads it unboxed
       let mut boxes : Array (Name × Syntax) := #[]
@@ -3255,6 +3321,9 @@ private def emitSteps (b : Block) (g : Nat) : CommandElabM Unit := do
           let packed ← packedType b g dom
           comps := comps.push (par (packedVar f.name ++ " : " ++ packed ++ " → " ++ predAt j))
           names := names.push (packedVar f.name)
+          -- the recursion's value at each of its children
+          if f.value.isNone then
+            recs := recs.push (par (recVar f.name ++ " : ∀ (_ir_p : " ++ packed ++ "), " ++ withParams b ("@" ++ motiveName b g) (motiveArgs b scope ++ #[sortValue b j, "(Mumi.IR.raise " ++ sigAt b g ++ " " ++ lt ++ " (children := _ir_children) " ++ sortValue b j ++ " " ++ par (app (packedVar f.name) #["_ir_p"]) ++ ")"])))
           let value (p : String) := predDecode j (app (packedVar f.name) #[p])
           if indexed b j then
             let sIdx ← semIdx b psrc j args
@@ -3271,7 +3340,6 @@ private def emitSteps (b : Block) (g : Nat) : CommandElabM Unit := do
           names := names.push (boxVar f.name)
           boxes := boxes.push (f.name, ← parseTerm (boxVar f.name ++ ".down.1"))
       let node := "Mumi.IR.pack " ++ sigAt b g ++ " " ++ lt ++ " _ir_stage _ir_children " ++ sortValue b k ++ " " ++ tuple (tagName m ++ "." ++ c.name.toString) names
-      let recurse := "(_ir_recurse : ∀ _ir_t (_ir_p : IR.Stage.Pred " ++ lt ++ " _ir_stage " ++ prev ++ " _ir_t), " ++ withParams b ("@" ++ motiveName b g) (motiveArgs b scope ++ #["_ir_t", "(Mumi.IR.raise " ++ sigAt b g ++ " " ++ lt ++ " _ir_t _ir_p)"]) ++ ")"
       -- the body: raise the fields, read the shape, rebuild the public fields, recurse, transport
       let (_, lets, src) ← unpackedFields b k c (fun p dom j => pure ("Mumi.IR.raise " ++ sigAt b g ++ " " ++ lt ++ " (children := _ir_children) " ++ sortValue b j ++ " " ++ par (app p #[packedValue dom])))
       let mut body := projLets mProj ++ lets ++ "let _ir_node := " ++ node ++ "\n  "
@@ -3299,7 +3367,7 @@ private def emitSteps (b : Block) (g : Nat) : CommandElabM Unit := do
           -- a value of another engine is no part of this recursion: no hypothesis
           unless foreign b k j do
             let margs ← motiveArgsAt b j (args.map (subst · pubPairs))
-            body := body ++ "let " ++ ihVar f.name ++ " : " ++ (← forallS pdom (app (motive b j) (pargs ++ #[applyDomain (pubVar f.name) pdom]))) ++ " := " ++ (← lambda pdom (app "_ir_recurse" (#[sortValue b j, par (app (packedVar f.name) #[packedValue f.domain]), packTuple margs] ++ #[applyDomain cert f.domain]))) ++ "\n  "
+            body := body ++ "let " ++ ihVar f.name ++ " : " ++ (← forallS pdom (app (motive b j) (pargs ++ #[applyDomain (pubVar f.name) pdom]))) ++ " := " ++ (← lambda pdom (app (recVar f.name) (#[packedValue f.domain, packTuple margs] ++ #[applyDomain cert f.domain]))) ++ "\n  "
             ihs := ihs.push (ihVar f.name)
           images := images.push (pubVar f.name)
           pubPairs := pubPairs.push (f.name, mkIdent (Name.mkSimple (pubVar f.name)))
@@ -3321,7 +3389,7 @@ private def emitSteps (b : Block) (g : Nat) : CommandElabM Unit := do
           castArgs := castArgs.push ("_ir_idx_" ++ x.name.toString) |>.push pt |>.push ("_ir_shape" ++ conj ei)
         ei := ei + 1
       body := body ++ withParams b ("@" ++ castName m) (motiveArgs b scope ++ castArgs ++ #["_ir_node", par ctor ++ ".val", "_ir_shape.1", "_ir_good", par ctor ++ ".property", app ("@" ++ minor b k ci) (images ++ ihs)])
-      emitDefL "" (stepName m c ++ " " ++ common ++ " (_ir_stage : (Mumi.IR.model " ++ sigAt b g ++ ").Level) (_ir_children : ∀ _ir_j, " ++ lt ++ " _ir_j _ir_stage → Acc " ++ lt ++ " _ir_j) " ++ join comps ++ " " ++ recurse ++ " (_ir_p : " ++ mPacked ++ ") (_ir_good : " ++ atProj mProj (withParams b (goodName m) (mGood ++ #[par node])) ++ ") : " ++ atProj mProj (app (motive b k) (mPub ++ #["⟨" ++ node ++ ", _ir_good⟩"])) ++ " :=\n  " ++ body)
+      emitDefL "" (stepName m c ++ " " ++ common ++ " (_ir_stage : (Mumi.IR.model " ++ sigAt b g ++ ").Level) (_ir_children : ∀ _ir_j, " ++ lt ++ " _ir_j _ir_stage → Acc " ++ lt ++ " _ir_j) " ++ join comps ++ " " ++ join recs ++ " (_ir_p : " ++ mPacked ++ ") (_ir_good : " ++ atProj mProj (withParams b (goodName m) (mGood ++ #[par node])) ++ ") : " ++ atProj mProj (app (motive b k) (mPub ++ #["⟨" ++ node ++ ", _ir_good⟩"])) ++ " :=\n  " ++ body)
   -- the induction itself, and the public recursors
   let mut ss := #[]
   for k in scope do
@@ -3330,15 +3398,24 @@ private def emitSteps (b : Block) (g : Nat) : CommandElabM Unit := do
     for ci in [:m.ctors.size] do
       let c := m.ctors[ci]!
       let (pats, _, _) ← unpackedFields b k c (fun p _ _ => pure p)
-      cs := cs.push ("      | " ++ tuple (tagName m ++ "." ++ c.name.toString) pats ++ " => " ++ withParams b ("@" ++ stepName m c) (motiveArgs b scope ++ minorArgs b scope ++ #["_ir_stage", "_ir_children"] ++ pats ++ #["_ir_recurse"]))
-    ss := ss.push ("    | " ++ sortPat b k ++ " => match _ir_args with\n" ++ String.intercalate "\n" cs.toList)
-  emitDefL "" (indName b g ++ " " ++ common ++ " : ∀ _ir_s _ir_a, " ++ withParams b ("@" ++ motiveName b g) (motiveArgs b scope ++ #["_ir_s", "_ir_a"]) ++ " :=\n  Mumi.IR.induction " ++ sigAt b g ++ " (C := " ++ withParams b ("@" ++ motiveName b g) (motiveArgs b scope) ++ ") (fun _ir_stage _ir_children _ir_sort _ir_args _ir_recurse =>\n    match _ir_sort with\n" ++ String.intercalate "\n" ss.toList ++ ")")
+      -- the values at the children, one per recursive field, in the description's order
+      let mut ihPats := #[]
+      for f in lowerFields b c do
+        if let some (j, _) := f.target then
+          unless foreign b k j do ihPats := ihPats.push (if f.value.isNone then recVar f.name else "_")
+      let mut ihPat := "_"
+      for x in ihPats.reverse do ihPat := "⟨" ++ x ++ ", " ++ ihPat ++ "⟩"
+      cs := cs.push ("      | " ++ tuple (tagName m ++ "." ++ c.name.toString) pats ++ ", " ++ ihPat ++ " => " ++ withParams b ("@" ++ stepName m c) (motiveArgs b scope ++ minorArgs b scope ++ #["_ir_stage", "_ir_children"] ++ pats ++ ihPats.filter (· != "_")))
+    ss := ss.push ("    | " ++ sortPat b k ++ " => match _ir_args, _ir_ihs with\n" ++ String.intercalate "\n" cs.toList)
+  emitDefL "" (indName b g ++ " " ++ common ++ " : ∀ _ir_s _ir_a, Mumi.IR.Wf " ++ sigAt b g ++ " _ir_s _ir_a → " ++ withParams b ("@" ++ motiveName b g) (motiveArgs b scope ++ #["_ir_s", "_ir_a"]) ++ " :=\n  Mumi.IR.inductionW " ++ sigAt b g ++ " (C := " ++ withParams b ("@" ++ motiveName b g) (motiveArgs b scope) ++ ") (fun _ir_stage _ir_children _ir_sort _ir_args _ir_ihs =>\n    match _ir_sort with\n" ++ String.intercalate "\n" ss.toList ++ ")")
   for k in scope do
     let m := b.members[k]!
     let idx := pubIdxNames b k
     let margs ← motiveArgsAt b k ((pubIndicesOf b k).map fun x => mkIdent x.name)
     let common := (← pubParamsDecl b) ++ " " ++ (← motiveDecls b scope) ++ " " ++ (← minorDecls b true scope)
-    emitDefL "@[elab_as_elim] " (elimName b m "rec" ++ " " ++ common ++ " " ++ (← pubArity b k (implicit := true)) ++ " (_ir_self : " ++ typeAt b k idx ++ ") : " ++ app (motive b k) (idx ++ #["_ir_self"]) ++ " := " ++ withParams b ("@" ++ indName b g) (motiveArgs b scope ++ minorArgs b scope ++ #[sortValue b k, "_ir_self.val", packTuple margs, "_ir_self.property"]))
+    -- a public value's well-foundedness, over the value itself: an argument nothing abstracts away
+    emitL ("raw_def " ++ childWfName m ++ "Of " ++ (← paramsDecl b) ++ " " ++ (← pubArity b k) ++ " (_ir_self : " ++ typeAt b k idx ++ ") : Mumi.IR.Wf " ++ sigAt b g ++ " " ++ sortValue b k ++ " _ir_self.val := " ++ withParams b (childWfName m) #[par (withParams b (certName m) #["_ir_self"])])
+    emitDefL "@[elab_as_elim] " (elimName b m "rec" ++ " " ++ common ++ " " ++ (← pubArity b k (implicit := true)) ++ " (_ir_self : " ++ typeAt b k idx ++ ") : " ++ app (motive b k) (idx ++ #["_ir_self"]) ++ " := " ++ withParams b ("@" ++ indName b g) (motiveArgs b scope ++ minorArgs b scope ++ #[sortValue b k, "_ir_self.val", par (withParams b (childWfName m ++ "Of") (idx ++ #["_ir_self"])), packTuple margs, "_ir_self.property"]))
 where
   /-- A lambda over the binders' names alone. -/
   lambdaN (bs : Array Binder) (body : String) : String :=
@@ -3777,6 +3854,7 @@ private def elaborateLower (b : Block) (order : Array (Sum Nat Nat)) : CommandEl
     emitLowerSignature b g
     emitRawCtors b g
   emitGood b
+  emitWfs b
   emitLowerPublic b order
   for g in [:groups.size] do
     emitMotive b g

@@ -13,7 +13,7 @@ For a carrier written `inductive U : Type u`:
 | Option | Generated carrier | Additional axiom used | Computation |
 | --- | --- | --- | --- |
 | `mumi.mahlo false` (default) | `U : Type (u+1)` | None | Ordinary graph induction; kernel reduction and compiled execution |
-| `mumi.mahlo true` | `U : Type u` | `IR.mahlo.{u}` | Stage-based induction; general constructor equations reduce, but some closed reductions get stuck; compiled execution |
+| `mumi.mahlo true` | `U : Type u` | `IR.mahlo.{u}` | Stage-based carriers; general constructor equations reduce, recursors reduce on closed values, decoders only on variables; compiled execution |
 
 Upper mode deliberately changes the declared carrier universe. Decoder result
 types are not shifted. Both modes use the same source syntax and public API.
@@ -48,9 +48,13 @@ example : inhabit Nat 7 (U.pi Nat (U.base Nat) (fun _ => U.base Nat)) 42 = 7 := 
 end MyTypes
 ```
 
-The last closed example and `#eval` demonstrate upper mode, not a promise of
-closed normalization or executable constructors in lower mode. In lower mode,
-for example, the closed equality
+The closed example and `#eval` hold in both modes: in lower mode the
+recursion is on each value's well-foundedness along its actual children
+(`IR.Stage.Wf`), built from its fields' own, so it is literal at a closed value
+and `U.rec` reduces all the way down, for the kernel and for `rfl` and `decide`
+alike.  A decoder does not reduce below the top layer of a closed value: its
+children are decoded through the stage engine's accessibility proofs, which
+the reflection axiom provides.  So the closed equality
 `El Nat (U.pi Nat (U.base Nat) (fun _ => U.base Nat)) = (Nat → Nat)`
 needs `by rw [El_pi, El_base]` instead of `rfl`. The variable-general `El_pi`
 and dependent recursor equations themselves are generated with literal `rfl`
@@ -166,7 +170,8 @@ recursive fields.  On top of the raw carriers sits `_ir_X_Good`, a mutual
 `Prop` family over raw values and their coherences, and the public `X i₁ … iₙ`
 is the subtype of raw values it certifies; a decoder is the recorded semantics
 transported along the certificate's coherence, and `X.rec` is the stage
-engine's induction with the packed index and certificate as its motive's
+engine's induction -- on the raw value's well-foundedness along its children,
+which the certificate yields -- with the packed index and certificate as its motive's
 arguments, cast back to the written index by the equations the certificate
 yields.  The decoder equations and iota rules are still definitional, and are
 stated as `@[simp]` theorems proved by `Eq.refl` -- checked by the kernel
@@ -175,8 +180,9 @@ shared graphs but astronomically large as trees, which the elaborator's
 unifier walks without sharing and the kernel does not.  One the kernel rejects
 is skipped and reported under `trace.Mumi.ir` rather than failing the block;
 `set_option mumi.ir.equations false` states none of them.  As everywhere in
-lower mode, a closed term does not normalise, so numerals a decoder computes
-want an ascription, `(0 : Nat)`.  What is defined through the recursors
+lower mode, a decoder at a closed term does not normalise below its top layer,
+so numerals a decoder computes want an ascription, `(0 : Nat)`; the recursors
+at a closed term do normalise.  What is defined through the recursors
 compiles and runs: at run time a value is its constructor arguments together
 with its outputs, computed once when it is built (`IR.Stage.Runtime`), a
 node's field is the same object, and the reflection axiom is never executed.

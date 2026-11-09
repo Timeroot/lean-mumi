@@ -413,14 +413,10 @@ def El : U → Type
   | .pi a b => (x : El a) → El (b x)
 end
 
--- under `mumi.mahlo` it runs, but the kernel does not reduce it: the encoding recurses on
--- `Acc`, whose proofs do not reduce
+-- under `mumi.mahlo` it runs and the kernel reduces it too: the recursion is on each
+-- value's well-foundedness along its children (`IR.Stage.Wf`), literal at a closed value.
+-- (On the stage's `Acc` it stopped one layer down, and this block failed `reduce`.)
 set_option mumi.mahlo true in
-/--
-error: [reduce] `Computing.V.rec` at
-  V.base.pi fun a => V.base
-computes 2, which the kernel does not reduce it to
--/
 #guard_msgs in
 mumi_spec
 mutual
@@ -430,6 +426,30 @@ inductive V : Type where
 def ElV : V → Type
   | .base => Nat
   | .pi a b => (x : ElV a) → ElV (b x)
+end
+
+-- what still fails `reduce`: under `mumi.mahlo`, `casesOn` at a constructor nested in an
+-- index transports along the decode of the nested node, and a decoder does not reduce
+-- below a closed value's top layer.  The mark is checked: were it to hold, it would say so.
+set_option mumi.mahlo true in
+#guard_msgs in
+mumi_spec (simp := [ElN_deep, ElN_shift]) (xfail := [reduce])
+mutual
+inductive CtxN : Type where
+  | nil : CtxN
+  | ext (Γ : CtxN) (A : TyN Γ) : CtxN
+inductive TyN : (Γ : CtxN) → Type where
+  | U (Γ : CtxN) : TyN Γ
+  | deep (Γ : CtxN) (A : TyN Γ) (B : TyN (.ext Γ A)) (C : TyN (.ext (.ext Γ A) B)) : TyN Γ
+  | shift (Γ : CtxN) (A : TyN Γ) (B : TyN (.ext Γ A)) (f : (n : Nat) → TyN (.ext (.ext Γ A) B)) :
+      TyN (.ext (.ext Γ A) B)
+def ElN : (Γ : CtxN) → TyN Γ → Type
+  | _, .U Γ => Nat
+  | _, .deep Γ A B C => ElN (.ext (.ext Γ A) B) C
+  | _, .shift Γ A B f => (n : Nat) → ElN (.ext (.ext Γ A) B) (f n)
+def depthN : CtxN → Nat
+  | .nil => 0
+  | .ext Γ A => depthN Γ + 1
 end
 
 /-! Each kernel recursor runs by a safe copy, proven the recursor and its `@[csimp]` lemma

@@ -67,7 +67,7 @@ namespace DeepLower
 set_option mumi.mahlo true
 set_option maxRecDepth 8000
 
-mumi_spec (xfail := [reduce])
+mumi_spec
 mutual
 inductive Ctx : Type where
   | nil : Ctx
@@ -142,7 +142,7 @@ namespace RelLower
 set_option mumi.mahlo true
 set_option maxRecDepth 8000
 
-mumi_spec (xfail := [reduce])
+mumi_spec
 mutual
 inductive Ty : Type where
   | base : Ty
@@ -211,7 +211,7 @@ namespace LargeLower
 set_option mumi.mahlo true
 set_option maxRecDepth 8000
 
-mumi_spec (xfail := [reduce])
+mumi_spec
 mutual
 inductive U : Type where
   | nat : U
@@ -416,7 +416,7 @@ end NestedIndexU
 namespace NestedIndexL
 set_option mumi.mahlo true
 
-mumi_spec (simp := [Code.rec_list, Code.casesOn_list]) (xfail := [reduce])
+mumi_spec (simp := [Code.rec_list, Code.casesOn_list])
 mutual
 inductive Code : Type where
   | list (cs : List Code) (h : Good cs) : Code

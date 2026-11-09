@@ -11,7 +11,7 @@ Recursive occurrences are introduced only by `delta`, never by an arbitrary
 endofunctor. Its continuation may inspect the recursive outputs.
 -/
 
-universe u v
+universe u v w
 
 namespace IR
 
@@ -115,6 +115,51 @@ theorem eval_mapAll {Y : S → Type u} {decodeY : (s : S) → Y s → D s}
     exact (eval_transport (fun values => eval Y decodeY (next values))
       (congrArg (fun interpretation => fun a => interpretation (sort a) (xs a) (h.1 a)) hf).symm _).trans
         (ih _ rest h.2)
+
+/-! ### Positions
+
+The recursive positions of one layer: a value's actual children, as opposed
+to everything at an earlier stage.  A well-foundedness proof along them
+(`IR.Stage.Wf`) is built from the children's own, so it is literal at a closed
+value, which an accessibility proof handed down from the reflection axiom is
+not. -/
+
+variable {X : S → Type u} {decode : (s : S) → X s → D s}
+
+/-- The recursive positions of one layer. -/
+def Pos {s : S} : (d : Desc D s) → Args X decode d → Type u
+  | .ret _, _ => PEmpty
+  | .sigma _ next, ⟨a, rest⟩ => Pos (next a) rest
+  | .delta A _ next, ⟨xs, rest⟩ => A ⊕ Pos (next (fun a => decode _ (xs a))) rest
+
+/-- The carrier a position is in. -/
+def Pos.sort {s : S} : (d : Desc D s) → (args : Args X decode d) → Pos d args → S
+  | .ret _, _, q => nomatch q
+  | .sigma _ next, ⟨a, rest⟩, q => Pos.sort (next a) rest q
+  | .delta _ sort _, _, .inl a => sort a
+  | .delta _ _ next, ⟨xs, rest⟩, .inr q => Pos.sort (next (fun a => decode _ (xs a))) rest q
+
+/-- The child at a position. -/
+def Pos.child {s : S} : (d : Desc D s) → (args : Args X decode d) → (q : Pos d args) → X (Pos.sort d args q)
+  | .ret _, _, q => nomatch q
+  | .sigma _ next, ⟨a, rest⟩, q => Pos.child (next a) rest q
+  | .delta _ _ _, ⟨xs, _⟩, .inl a => xs a
+  | .delta _ _ next, ⟨xs, rest⟩, .inr q => Pos.child (next (fun a => decode _ (xs a))) rest q
+
+/-- A value of `C` at every recursive field of one layer, field by field. -/
+def IH (C : (s : S) → X s → Sort w) {s : S} : (d : Desc D s) → Args X decode d → Sort (max 1 (imax (u+1) w))
+  | .ret _, _ => PUnit
+  | .sigma _ next, ⟨a, rest⟩ => IH C (next a) rest
+  | .delta A sort next, ⟨xs, rest⟩ =>
+    PProd (∀ a : A, C (sort a) (xs a)) (IH C (next (fun a => decode _ (xs a))) rest)
+
+/-- The values at the fields, from the values at the positions. -/
+def ihOf (C : (s : S) → X s → Sort w) {s : S} : (d : Desc D s) → (args : Args X decode d) →
+    (∀ q : Pos d args, C (Pos.sort d args q) (Pos.child d args q)) → IH C d args
+  | .ret _, _, _ => PUnit.unit
+  | .sigma _ next, ⟨a, rest⟩, f => ihOf C (next a) rest f
+  | .delta _ _ next, ⟨xs, rest⟩, f =>
+    ⟨fun a => f (.inl a), ihOf C (next (fun a => decode _ (xs a))) rest (fun q => f (.inr q))⟩
 
 end Desc
 end IR

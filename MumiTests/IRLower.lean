@@ -78,4 +78,36 @@ example (A : Type u) (a : U A) (b : El A a → U A) : top A (.pi a b) = false :=
 example (A : Type u) (a : U A) : True := by induction a <;> trivial
 example (A : Type u) (a : U A) : True := by cases a <;> trivial
 
+/-! ## Closed recursion reduces
+
+The recursion is on each value's well-foundedness along its actual children
+(`IR.Stage.Wf`), built from its fields' own, so it is literal at a closed value
+and `U.rec` reduces all the way down -- for the kernel, for `rfl` and for
+`decide`.  (On the stage's accessibility it stopped one layer down, at the
+reflection axiom's proof for a child.)  A decoder still does not: see above. -/
+
+def depth (A : Type u) : U A → Nat := U.rec 0 (fun _ _ da _ => da + 1)
+
+example : depth Nat (.pi (.pi (.pi .base fun _ => .base) fun _ => .base) fun _ => .base) = 3 := rfl
+example : depth Nat (.pi (.pi (.pi .base fun _ => .base) fun _ => .base) fun _ => .base) = 3 := by decide
+example : depth Nat (.pi (.pi (.pi .base fun _ => .base) fun _ => .base) fun _ => .base) = 3 := by
+  decide +kernel
+
+-- through a function-valued field, at a point the recursion computes
+def depthAt (A : Type u) (a₀ : A) : U A → Nat :=
+  U.rec 0 (fun a _ _ db => db (inhabit A a₀ a) + 1)
+
+def branchy : U Nat :=
+  .pi .base (fun n : Nat => if n = 0 then .pi .base (fun _ : Nat => .base) else .base)
+
+-- the kernel follows it; `Meta`'s unifier gives up on this one, so `decide +kernel`
+example : depthAt Nat 0 branchy = 2 := by decide +kernel
+example : depthAt Nat 5 branchy = 1 := by decide +kernel
+example : depthAt Nat 0 (.pi .base fun _ => .base) = 1 := rfl
+
+/-- info: 2 -/
+#guard_msgs in
+#eval depthAt Nat 0 branchy
+
+
 end IRLower

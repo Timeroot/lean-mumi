@@ -1,6 +1,7 @@
 module
 
 public import Mumi.IR.Elimination
+public meta import Mumi.IR.RawDef
 
 @[expose] public section
 
@@ -69,6 +70,54 @@ unsafe def inductionImpl {C : (s : S) → Raw sig s → Sort w}
 def induction {C : (s : S) → Raw sig s → Sort w}
     (step : _root_.IR.Stage.Step sig (model sig).lt C) (s : S) (a : Raw sig s) : C s a :=
   _root_.IR.Raw.induction sig step s a
+
+/-- Well-founded along a value's actual children (`IR.Stage.Wf`): what the
+recursion recurses on, literal at every closed value. -/
+abbrev Wf (s : S) (a : Raw sig s) : Prop := _root_.IR.Raw.Wf sig s a
+
+/-- A rolled value's children are its fields: every position of a rolled
+value is well-founded by its field's own proof.  A `raw_def`, as `wfRoll`, so
+that it unfolds wherever the recursion is reduced. -/
+raw_def allPos {S : Type u} {D : S → Type v} (sig : _root_.IR.Signature S D) {I : Type u}
+    (r : I → I → Prop) (wf : WellFounded r) {i : I} {s : S} (d : _root_.IR.Desc D s)
+    (args : _root_.IR.Desc.Args (_root_.IR.Stage.U sig r) (_root_.IR.Stage.decode sig r) d)
+    (bound : _root_.IR.Desc.All (_root_.IR.Stage.U sig r) (_root_.IR.Stage.decode sig r) (fun _ a => r a.stage i) d args)
+    (hw : _root_.IR.Desc.All (_root_.IR.Stage.U sig r) (_root_.IR.Stage.decode sig r)
+      (fun t a => _root_.IR.Stage.Wf sig r t a) d args) :
+    ∀ q : _root_.IR.Desc.Pos d (_root_.IR.Stage.raiseArgs sig r (children := fun j _ => wf.apply j) d
+        (_root_.IR.Stage.lowerArgs sig r wf d args bound)),
+      _root_.IR.Stage.Wf sig r (_root_.IR.Desc.Pos.sort d _ q) (_root_.IR.Desc.Pos.child d _ q) := by
+  induction d with
+  | ret _ => intro q; cases q
+  | sigma A next ih => exact ih args.1 args.2 bound hw
+  | delta A sort next ih =>
+    -- by cases, not `.1`: `And.left` is a theorem, which `Meta` does not unfold
+    obtain ⟨here, rest⟩ := hw
+    intro q
+    cases q with
+    | inl a => exact here a
+    | inr q => exact ih _ args.2 bound.2 rest q
+
+/-- A rolled value is well-founded by its fields' own proofs. -/
+raw_def wfRoll {S : Type u} {D : S → Type (u+1)} (sig : Signature S D) (s : S)
+    (args : _root_.IR.Desc.Args (Raw sig) (decode sig) (sig s))
+    (h : _root_.IR.Desc.All (Raw sig) (decode sig) (fun t a => Wf sig t a) (sig s) args) :
+    Wf sig s (roll sig s args) :=
+  .mk s _ (allPos sig (model sig).lt (model sig).wf (sig s) args ((model sig).bound s args).property h)
+
+theorem wfAll (s : S) (a : Raw sig s) : Wf sig s a := _root_.IR.Stage.wfAll sig (model sig).lt s a
+
+unsafe def inductionWImpl {C : (s : S) → Raw sig s → Sort w}
+    (step : _root_.IR.Stage.StepW sig (model sig).lt C) (s : S) (a : Raw sig s) (_ : Wf sig s a) : C s a :=
+  let args := viewImpl sig s a
+  unsafeCast (step (unsafeCast ()) (unsafeCast ()) s (unsafeCast args)
+    (unsafeCast (_root_.IR.Desc.ihOf C (sig s) args
+      fun q => inductionWImpl step _ (_root_.IR.Desc.Pos.child (sig s) args q) lcProof)))
+
+@[elab_as_elim, implemented_by inductionWImpl]
+def inductionW {C : (s : S) → Raw sig s → Sort w}
+    (step : _root_.IR.Stage.StepW sig (model sig).lt C) (s : S) (a : Raw sig s) (h : Wf sig s a) : C s a :=
+  _root_.IR.Raw.inductionW sig step s a h
 
 variable {I : Type u} (r : I → I → Prop)
 

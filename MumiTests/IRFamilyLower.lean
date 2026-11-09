@@ -23,7 +23,7 @@ field out of a constructor. -/
 
 namespace CtxTyL
 
-mumi_spec (xfail := [reduce])
+mumi_spec
 mutual
 inductive Ctx : Type where
   | nil : Ctx
@@ -93,7 +93,7 @@ that its constructors fill with `size` of their fields. -/
 
 namespace ByValueL
 
-mumi_spec (xfail := [reduce])
+mumi_spec
 mutual
 inductive Code : Type where
   | one : Code
@@ -120,7 +120,7 @@ end ByValueL
 namespace PolyL
 universe u
 
-mumi_spec (xfail := [reduce])
+mumi_spec
 mutual
 inductive Ctx (X : Type u) : Type u where
   | nil : Ctx X
@@ -143,7 +143,7 @@ end PolyL
 
 namespace DottedL
 
-mumi_spec (xfail := [reduce])
+mumi_spec
 mutual
 inductive Ctx : Type where
   | nil : Ctx
@@ -171,7 +171,7 @@ the recursor is the stage engine's, and it runs. -/
 
 namespace PlainL
 
-mumi_spec (xfail := [reduce])
+mumi_spec
 mutual
 inductive Vec : Nat → Type where
   | nil : Vec 0
@@ -229,7 +229,7 @@ namespace RejectedL
 -- motive l _`, the others lifted to its universe (`Mumi.Up`); `B.rec l t` is the
 -- recursion at `ofOrig l` at `l` and `rfl`, and every rule is `rfl` again
 namespace NestedIndexData
-mumi_spec (xfail := [reduce])
+mumi_spec
 mutual
 inductive A : Type 1 where
   | nil : A
@@ -247,7 +247,7 @@ end
 end NestedIndexData
 
 namespace NestedIndexMutual
-mumi_spec (xfail := [reduce])
+mumi_spec
 mutual
 inductive A : Type 1 where
   | nil : A
@@ -266,7 +266,7 @@ end NestedIndexMutual
 
 -- several indices at nested applications: the fibre over each, moved at once
 namespace NestedIndexTwo
-mumi_spec (xfail := [reduce])
+mumi_spec
 mutual
 inductive A : Type 1 where
   | nil : A
@@ -281,7 +281,7 @@ end
 end NestedIndexTwo
 
 namespace NestedIndexMixed
-mumi_spec (xfail := [reduce])
+mumi_spec
 mutual
 inductive A : Type 1 where
   | nil : A
@@ -296,7 +296,7 @@ end NestedIndexMixed
 -- two such carriers with different numbers of them: `C`'s motive takes a `PUnit` first, so
 -- that every motive of the one recursion is at one universe
 namespace NestedIndexPad
-mumi_spec (xfail := [reduce])
+mumi_spec
 mutual
 inductive A : Type 1 where
   | nil : A
@@ -314,7 +314,7 @@ end NestedIndexPad
 -- with a nested field beside it: the copy a field is of is over the fibre of its `ofOrig` too,
 -- and the rule at `A.many` holds by `simp`, as at any constructor with a nested field
 namespace NestedIndexBeside
-mumi_spec (simp := [A.rec_many, A.casesOn_many]) (xfail := [reduce])
+mumi_spec (simp := [A.rec_many, A.casesOn_many])
 mutual
 inductive A : Type 1 where
   | nil : A
@@ -331,7 +331,7 @@ end NestedIndexBeside
 -- off the point of the fibre, `a :: l`, so the case split computes there; the recursion's rule
 -- holds by `simp`, its hypothesis at `l` being `rec_1`'s
 namespace NestedIndexField
-mumi_spec (simp := [B.rec_cons]) (xfail := [reduce])
+mumi_spec (simp := [B.rec_cons])
 mutual
 inductive A : Type 1 where
   | nil : A
@@ -346,7 +346,7 @@ example (a : A) : B.casesOn (motive_2 := fun _ _ => Nat) (B.cons a [] B.nil) 0 (
 end NestedIndexField
 
 namespace NestedIndexDecoder
-mumi_spec (xfail := [reduce])
+mumi_spec
 mutual
 inductive A : Type 1 where
   | nil : A
@@ -367,7 +367,7 @@ end NestedIndexDecoder
 -- a constructor of the copy, which is not definitional here, so `g_mk` is the hidden decoder's
 -- equation, proved through the semantic rules, at `ofOrig` of the fields
 namespace NestedIndexDecoderIdx
-mumi_spec (simp := [B.rec_cons, g_mk]) (xfail := [reduce])
+mumi_spec (simp := [B.rec_cons, g_mk])
 mutual
 inductive A : Type where
   | nil : A
@@ -394,7 +394,7 @@ end NestedIndexDecoderIdx
 
 -- `h_mk`'s side is a function, whose binder's type is the equation's and is not rewritten
 namespace NestedIndexDecoderLater
-mumi_spec (simp := [g_mk, h_mk]) (xfail := [reduce])
+mumi_spec (simp := [g_mk, h_mk])
 mutual
 inductive A : Type where
   | nil : A
@@ -414,7 +414,7 @@ end NestedIndexDecoderLater
 
 -- at a copy indexed by an earlier index
 namespace NestedIndexAtIndex
-mumi_spec (xfail := [reduce])
+mumi_spec
 mutual
 inductive V : Nat → Type where
   | base (n : Nat) : V n
@@ -432,7 +432,7 @@ end
 end NestedIndexAtIndex
 
 namespace NestedIndexAtIndexField
-mumi_spec (simp := [B.rec_cons]) (xfail := [reduce])
+mumi_spec (simp := [B.rec_cons])
 mutual
 inductive V : Nat → Type where
   | base (n : Nat) : V n
@@ -447,7 +447,7 @@ end
 end NestedIndexAtIndexField
 
 namespace NestedIndexAtIndexBeside
-mumi_spec (simp := [V.rec_many, V.casesOn_many]) (xfail := [reduce])
+mumi_spec (simp := [V.rec_many, V.casesOn_many])
 mutual
 inductive V : Nat → Type where
   | base (n : Nat) : V n
@@ -506,7 +506,7 @@ nothing is erased, so it goes through, equations included. -/
 
 namespace UnderBinderL
 
-mumi_spec (xfail := [reduce])
+mumi_spec
 mutual
 inductive Ctx : Type where
   | nil : Ctx
