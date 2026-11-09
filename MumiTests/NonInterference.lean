@@ -257,7 +257,7 @@ end
 -- says so it is offered to the induction-recursion frontend, which declares
 -- each part on its own, as neither names the other (`MumiTests/IRRejection.lean`
 -- pins Lean's message under `mumi.enabled false`)
-mumi_spec
+mumi_spec (xfail := [evalRec])
 mutual
 inductive MMixed : Type where
   | mk

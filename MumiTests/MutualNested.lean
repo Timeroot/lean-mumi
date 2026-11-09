@@ -384,7 +384,7 @@ neither erasure nor lowering runs.  `A.rec` is still the block's: a motive at
 
 namespace Separates
 
-mumi_spec
+mumi_spec (xfail := [evalRec])
 mutual
 inductive A : Type 1 where
   | tip
@@ -561,7 +561,7 @@ written block asks for: a motive at `A`, at `B` and at `List B`, the last filled
 
 namespace ListBig
 
-mumi_spec
+mumi_spec (xfail := [evalRec])
 mutual
 inductive A : Type 1 where
   | tip

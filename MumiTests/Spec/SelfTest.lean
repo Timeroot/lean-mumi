@@ -361,3 +361,75 @@ inductive Bad : Type where
   | mk : (Bad → Nat) → Bad
 
 end Marks
+
+/-! ## Computing
+
+`casesOn` of Lean's own block compiles and runs, so a mark saying it does not is wrong. -/
+namespace Computing
+
+/-- error: `xfail := [evalCases]`, but every claim of the kind holds -/
+#guard_msgs in
+mumi_spec (xfail := [evalCases])
+inductive T : Type where
+  | leaf (n : Nat)
+  | node (l r : T)
+
+-- what runs, shown: each minor premise one more than the sum of what it is given in `Nat`
+set_option mumi.mahlo false in
+set_option mumi.spec.showComputed true in
+/--
+info: `Computing.U.casesOn` at
+  U.base
+computes 1
+---
+info: `Computing.U.rec` at
+  U.base
+computes 1
+---
+info: `Computing.U.recOn` at
+  U.base
+computes 1
+---
+info: `Computing.U.casesOn` at
+  U.base.pi fun a => U.base
+computes 1
+---
+info: `Computing.U.rec` at
+  U.base.pi fun a => U.base
+computes 2
+---
+info: `Computing.U.recOn` at
+  U.base.pi fun a => U.base
+computes 2
+-/
+#guard_msgs in
+mumi_spec
+mutual
+inductive U : Type where
+  | base : U
+  | pi (a : U) (b : El a → U) : U
+def El : U → Type
+  | .base => Nat
+  | .pi a b => (x : El a) → El (b x)
+end
+
+-- under `mumi.mahlo` it runs, but the kernel does not reduce it: the encoding recurses on
+-- `Acc`, whose proofs do not reduce
+set_option mumi.mahlo true in
+/--
+error: [reduce] `Computing.V.rec` at
+  V.base.pi fun a => V.base
+computes 2, which the kernel does not reduce it to
+-/
+#guard_msgs in
+mumi_spec
+mutual
+inductive V : Type where
+  | base : V
+  | pi (a : V) (b : ElV a → V) : V
+def ElV : V → Type
+  | .base => Nat
+  | .pi a b => (x : ElV a) → ElV (b x)
+end
+
+end Computing

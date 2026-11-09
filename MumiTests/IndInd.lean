@@ -361,7 +361,7 @@ already in hand.  Written that way `Tm.bump` needs no axioms at all.
 
 namespace Bump
 
-mumi_spec
+mumi_spec (xfail := [evalRec])
 mutual
 inductive Tm : Type where
   | var : Nat → Tm
@@ -594,7 +594,7 @@ inductive UIok : (n : Nat) → UIVec n → Prop where
   | nil : UIok 0 .nil
 end
 
-mumi_spec
+mumi_spec (xfail := [evalRec])
 mutual
 inductive UBSmall : Type 2 where
   | nil : UBSmall
@@ -690,7 +690,7 @@ which is why `UDDCtx.rec` below has the one motive. -/
 section
 universe v
 
-mumi_spec
+mumi_spec (xfail := [evalRec])
 mutual
 inductive UDDCtx : Type where
   | nil : UDDCtx
@@ -816,7 +816,7 @@ inductive".  Declared apart they are not mutually inductive, and `cases`,
 `induction`, `injection` and `deriving` all work with no help from us.
 -/
 
-mumi_spec
+mumi_spec (xfail := [evalRec])
 mutual
 inductive Val : Type where
   | unit
@@ -869,7 +869,7 @@ and the universe parameter are shared exactly as they are written, so nothing
 about the block as stated is lost by taking it apart.
 -/
 
-mumi_spec
+mumi_spec (xfail := [evalRec])
 mutual
 inductive TmU (α : Type u) : Type u where
   | var : α → TmU α
@@ -2807,7 +2807,7 @@ example (Γ : Ctx) : psize (Pair.mk Γ) = 7 := rfl
 -- both built out of fields rather than out of the one index that was kept, and
 -- both at the same member, so the two transports are along equations about the
 -- same pre-type
-mumi_spec
+mumi_spec (xfail := [evalCases])
 mutual
 inductive Cx : Type where
   | nil  : Cx
@@ -3867,7 +3867,7 @@ state it at, and denesting would hand back a `Ty14` indexed by a name nobody
 wrote.  Neither has to happen.  `Ctx14` does not mention `Ty14`, so the block
 separates and Lean reads the two declarations in turn. -/
 
-mumi_spec
+mumi_spec (xfail := [evalRec])
 mutual
 inductive Ctx14 : Type where
   | nil : Ctx14
@@ -5752,7 +5752,7 @@ well-formedness is a function of the data, so a `P` there holds of any pre-term 
 have an element it should not.  This block goes through the encoding that has the well-formedness and
 the proofs in one `mutual`, at the universe it was written at, there being nothing to decode. -/
 
-mumi_spec
+mumi_spec (xfail := [evalCases])
 mutual
 inductive T : Type where
   | mk (p : P) : T
@@ -5781,7 +5781,7 @@ namespace EmptyNested
 
 /-! And with a nesting beside it. -/
 
-mumi_spec (simp := [T.rec_ls, T.casesOn_ls])
+mumi_spec (simp := [T.rec_ls, T.casesOn_ls]) (xfail := [evalCases])
 mutual
 inductive T : Type where
   | mk (p : P) : T
@@ -5799,7 +5799,7 @@ namespace EmptyIndexedByNesting
 /-! `R` indexed by a nesting as well.  It is declared over the copy, and `R` is that at `ofOrig`; its
 recursion concludes at the original through the round trip, and at what the nesting's computes. -/
 
-mumi_spec (simp := [T.casesOn_ls, T.rec_ls])
+mumi_spec (simp := [T.casesOn_ls, T.rec_ls]) (xfail := [evalCases])
 mutual
 inductive T : Type where
   | mk (p : P) : T
@@ -5832,7 +5832,7 @@ namespace EmptyLowered
 /-! The same with no proposition indexed by the data, which is lowered, and there it was never a
 question. -/
 
-mumi_spec
+mumi_spec (xfail := [evalCases])
 mutual
 inductive T : Type where
   | mk (p : P) : T
@@ -5855,7 +5855,7 @@ any content, and no such proposition remains.  So both halves go back to Lean --
 the core first, since what left the block is stated over it -- and come out as
 Lean's own inductives, with everything that implies. -/
 
-mumi_spec
+mumi_spec (xfail := [evalRec])
 mutual
 inductive Tm : Type where
   | var : Nat → Tm
@@ -5896,7 +5896,7 @@ namespace PeelLeavesNested
 denests it: the recursor is stated over `List T` with a motive for the list, and
 no copy of the list is made under a name of ours. -/
 
-mumi_spec
+mumi_spec (xfail := [evalRec])
 mutual
 inductive T : Type where
   | node : List T → T

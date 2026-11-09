@@ -46,7 +46,7 @@ namespace ImplicitTypeLower
 set_option mumi.mahlo true
 set_option maxRecDepth 8000
 
-mumi_spec
+mumi_spec (xfail := [reduce])
 mutual
 inductive U {α : Type} : Type where
   | base : U
@@ -93,7 +93,7 @@ namespace NonUniformSmall
 set_option mumi.mahlo true
 set_option maxRecDepth 8000
 
-mumi_spec
+mumi_spec (xfail := [reduce])
 mutual
 inductive T (n : Nat) : Type where
   | leaf : T n
@@ -116,7 +116,7 @@ namespace NonUniformLower
 set_option mumi.mahlo true
 set_option maxRecDepth 8000
 
-mumi_spec
+mumi_spec (xfail := [reduce])
 mutual
 inductive U (α : Type) : Type 1 where
   | atom (a : α) : U α
@@ -200,7 +200,7 @@ end NestAtIndexU
 
 namespace NestAtIndexL
 set_option mumi.mahlo true
-mumi_spec (simp := [V.rec_many, V.casesOn_many])
+mumi_spec (simp := [V.rec_many, V.casesOn_many]) (xfail := [reduce])
 mutual
 inductive V (n : Nat) : Type 1 where
   | leaf (k : Fin (n + 1)) : V n

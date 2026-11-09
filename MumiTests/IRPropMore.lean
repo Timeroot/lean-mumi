@@ -67,7 +67,7 @@ namespace DeepLower
 set_option mumi.mahlo true
 set_option maxRecDepth 8000
 
-mumi_spec
+mumi_spec (xfail := [reduce])
 mutual
 inductive Ctx : Type where
   | nil : Ctx
@@ -142,7 +142,7 @@ namespace RelLower
 set_option mumi.mahlo true
 set_option maxRecDepth 8000
 
-mumi_spec
+mumi_spec (xfail := [reduce])
 mutual
 inductive Ty : Type where
   | base : Ty
@@ -211,7 +211,7 @@ namespace LargeLower
 set_option mumi.mahlo true
 set_option maxRecDepth 8000
 
-mumi_spec
+mumi_spec (xfail := [reduce])
 mutual
 inductive U : Type where
   | nat : U
@@ -305,7 +305,7 @@ end
 namespace Mixed
 set_option mumi.mahlo false
 
-mumi_spec (simp := [Code.casesOn_list, Code.rec_list])
+mumi_spec (simp := [Code.casesOn_list, Code.rec_list]) (xfail := [evalRec])
 mutual
 inductive Code {σ : Type} (n : Nat) : Type where
   | base (s : σ) : Code n
@@ -332,7 +332,7 @@ end Mixed
 
 namespace MixedLower
 
-mumi_spec (simp := [Code.casesOn_list, Code.rec_list])
+mumi_spec (simp := [Code.casesOn_list, Code.rec_list]) (xfail := [evalRec])
 mutual
 inductive Code {σ : Type} (n : Nat) : Type where
   | base (s : σ) : Code n
@@ -359,7 +359,7 @@ recursion over all of it computes.  It computes by `rfl` wherever no field is at
 namespace TwoNested
 set_option mumi.mahlo false
 
-mumi_spec (simp := [U.casesOn_tup, U.rec_tup])
+mumi_spec (simp := [U.casesOn_tup, U.rec_tup]) (xfail := [evalRec])
 mutual
 inductive U : Type where
   | nat : U
@@ -398,7 +398,7 @@ so indexed is not taken yet (`IRFamily`). -/
 
 namespace NestedIndexU
 
-mumi_spec (simp := [Code.rec_list, Code.casesOn_list])
+mumi_spec (simp := [Code.rec_list, Code.casesOn_list]) (xfail := [evalCases, evalRec])
 mutual
 inductive Code : Type where
   | list (cs : List Code) (h : Good cs) : Code
@@ -416,7 +416,7 @@ end NestedIndexU
 namespace NestedIndexL
 set_option mumi.mahlo true
 
-mumi_spec (simp := [Code.rec_list, Code.casesOn_list])
+mumi_spec (simp := [Code.rec_list, Code.casesOn_list]) (xfail := [evalCases, evalRec])
 mutual
 inductive Code : Type where
   | list (cs : List Code) (h : Good cs) : Code

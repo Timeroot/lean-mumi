@@ -39,6 +39,10 @@ were the restriction lifted:
 * `match` on each member, as a term, a tactic and a `fun`; and `match` and `cases` on a term
   whose index is a constructor of a data member, at a type the check declares for the purpose;
 * each decoder of an induction-recursion, as written, and its equations;
+* computing: each data member's `X.casesOn` compiles and runs, as Lean's does, on a value of
+  each constructor a small search finds, and so do `X.rec` and `X.recOn`, which Lean does not
+  compile (not claimed of a block Lean takes on its own); what runs agrees with the kernel, and
+  the kernel reduces each to it (`reduce`), as `decide` needs;
 * no axiom in any of it, but `propext` in an `injEq` and `IR.mahlo` under
   `mumi.mahlo`.
 
@@ -60,14 +64,15 @@ open Lean Elab Command Term Meta
 /-- The kinds of claim the specification makes: what a test marks known to fail. -/
 inductive Claim where
   | types | ctors | recursor | rules | recOnForm | casesOnForm | injEq | cases | induction | decoders | axioms | gap
-  | sizeOf | ctorIndex | discr | inject | matching
+  | sizeOf | ctorIndex | discr | inject | matching | evalCases | evalRec | reduce
   deriving BEq, Inhabited
 
 def Claim.all : Array (Name × Claim) :=
   #[(`types, .types), (`ctors, .ctors), (`rec, .recursor), (`rules, .rules), (`recOn, .recOnForm),
     (`casesOn, .casesOnForm), (`injEq, .injEq), (`cases, .cases), (`induction, .induction),
     (`decoders, .decoders), (`axioms, .axioms), (`gap, .gap),
-    (`sizeOf, .sizeOf), (`ctorIdx, .ctorIndex), (`discr, .discr), (`inject, .inject), (`matching, .matching)]
+    (`sizeOf, .sizeOf), (`ctorIdx, .ctorIndex), (`discr, .discr), (`inject, .inject), (`matching, .matching),
+    (`evalCases, .evalCases), (`evalRec, .evalRec), (`reduce, .reduce)]
 
 instance : ToString Claim where
   toString c := ((Claim.all.find? (·.2 == c)).map (·.1.toString)).getD "?"
@@ -75,6 +80,11 @@ instance : ToString Claim where
 register_option mumi.spec.showXFail : Bool := {
   defValue := false
   descr := "report the problems of the claims a `mumi_spec` marks known to fail, as information"
+}
+
+register_option mumi.spec.showComputed : Bool := {
+  defValue := false
+  descr := "report each eliminator a `mumi_spec` computed with, and its value, as information"
 }
 
 /-- One run of the specification: what it found, and what the test says of it. -/
@@ -1248,6 +1258,202 @@ private def decoderRules (r : Run) (name : Name) (d : Syntax) : TermElabM Unit :
         let stmt ← mkForallFVars (bs ++ xs) (← mkEq lhs rhs)
         expectRule r (name.getPrefix ++ Name.mkSimple (name.getString! ++ "_" ++ c.getString!)) stmt
 
+/-! ## Computing -/
+
+private unsafe def evalNatImpl (e : Expr) : MetaM Nat := Meta.evalExpr Nat (mkConst ``Nat) e
+
+/-- The value of a closed `e : Nat`, as compiled code computes it. -/
+@[implemented_by evalNatImpl] private opaque evalNat (e : Expr) : MetaM Nat
+
+/-- `want` and `have_` made one, applications of one constant: a bare variable in `want` set to
+the argument there, the rest unified.  Setting it unchecked saves unfolding a decoder to see an
+index's type; it is well typed, as `have_` is, argument by argument. -/
+private def unifyArgs (want have_ : Expr) : MetaM Bool := do
+  let want ← instantiateMVars want
+  let have_ ← instantiateMVars have_
+  unless want.getAppFn == have_.getAppFn && want.getAppNumArgs == have_.getAppNumArgs do
+    return ← withTransparency .instances (isDefEq want have_)
+  for a in want.getAppArgs, b in have_.getAppArgs do
+    -- (instantiated, a variable is unassigned)
+    let a ← instantiateMVars a
+    if a.isMVar then a.mvarId!.assign b
+    else unless ← withTransparency .instances (isDefEq a b) do return false
+  return true
+
+mutual
+/-- The search for closed values of `ty`: each value found is offered to `k` in turn, until `k`
+takes one (and keeps what it assigned).  A sort has `True`, `Nat` or `PUnit`; a proposition
+`True.intro`, `rfl` or a decided proof; a type outside the block its `default`; and any
+inductive (or name for one, or member of the block) a constructor whose result unifies, its
+fields searched in turn, backtracking.  `fuel` bounds the depth, `budget` the steps. -/
+private partial def search (block : Array (Name × Array Name)) (budget : IO.Ref Nat) (ty : Expr)
+    (fuel : Nat) (k : Expr → MetaM Bool) : MetaM Bool := do
+  if (← budget.get) == 0 then return false
+  budget.modify (· - 1)
+  let ty := (← instantiateMVars ty).headBeta
+  let offer (v : Expr) : MetaM Bool := do
+    let s ← saveState
+    if ← k v then return true
+    s.restore
+    return false
+  if let .sort l := ty then
+    let l := l.normalize
+    return ← offer <| if l.isZero then mkConst ``True else if l == Level.one then mkConst ``Nat
+      else mkConst ``PUnit [l]
+  if ty.isForall then
+    return ← forallTelescope ty fun xs b => search block budget b fuel fun v => do
+      k (← mkLambdaFVars xs (← instantiateMVars v))
+  if ← isProp ty then
+    if ty.isConstOf ``True then if ← offer (mkConst ``True.intro) then return true
+    if let some (_, a, b) := ty.eq? then
+      if ← withReducible (isDefEq a b) then if ← offer (← mkEqRefl a) then return true
+    let decided ← try
+        let d ← mkDecide ty
+        pure ((← withDefault (whnf d)).isConstOf ``true)
+      catch _ => pure false
+    if decided then if ← offer (← mkDecideProof ty) then return true
+  if ty.isConstOf ``Nat then if ← offer (mkNatLit 0) then return true
+  let .const h us := ty.getAppFn | return false
+  let own := block.find? (·.1 == h)
+  if own.isNone then
+    let dflt ← try
+        let u ← getLevel ty
+        let some inst ← synthInstance? (mkApp (mkConst ``Inhabited [u]) ty) | pure none
+        -- as the instance has it: `[]`, not `default`
+        pure (some (← withTransparency .instances (whnf (mkApp2 (mkConst ``Inhabited.default [u]) ty inst))))
+      catch _ => pure none
+    if let some v := dflt then if ← offer v then return true
+  if fuel == 0 then return false
+  let ctors? ← match own with
+    | some (_, cs) => pure (some cs)
+    | none => writtenCtors? h
+  let some ctors := ctors? | do
+    -- a definition, a decoder's equation say: unfolded once, if that is soon done
+    -- a timeout is a runtime exception, which `try` alone lets through
+    let ty' ← tryCatchRuntimeEx (withTheReader Core.Context ({ · with maxHeartbeats := 200000 * 1000 }) (whnfD ty))
+      fun _ => pure ty
+    if ty' == ty then return false
+    search block budget ty' fuel k
+  for c in ctors do
+    let some ci := (← getEnv).find? c | continue
+    let s ← saveState
+    let (ms, _, res) ← forallMetaTelescope (ci.instantiateTypeLevelParams us)
+    let ok ← try unifyArgs res ty catch _ => pure false
+    if ok then
+      let found ← fillFrom block budget ms 0 (fuel - 1) do
+        let v ← instantiateMVars (mkAppN (mkConst c us) ms)
+        if v.hasMVar then pure false else k v
+      if found then return true
+    s.restore
+  return false
+
+/-- Fills the fields `ms` from the `i`-th on by the search, then asks `done`; backtracks. -/
+private partial def fillFrom (block : Array (Name × Array Name)) (budget : IO.Ref Nat) (ms : Array Expr)
+    (i : Nat) (fuel : Nat) (done : MetaM Bool) : MetaM Bool := do
+  let some m := ms[i]? | done
+  if ← m.mvarId!.isAssigned then return ← fillFrom block budget ms (i + 1) fuel done
+  search block budget (← inferType m) fuel fun v => do
+    unless ← isDefEq m v do return false
+    fillFrom block budget ms (i + 1) fuel done
+end
+
+/-- A closed value of `ty`, if the search finds one. -/
+private def inhabit (ty : Expr) (fuel : Nat) (block : Array (Name × Array Name)) : MetaM (Option Expr) := do
+  let out ← IO.mkRef none
+  let budget ← IO.mkRef 500
+  discard <| search block budget ty fuel fun v => do out.set (some v); pure true
+  out.get
+
+/-- A value of constructor `c` of a member, if the search finds one, at each universe one. -/
+private def valuesOf (c : Name) (block : Array (Name × Array Name)) : MetaM (Option Expr) := do
+  let some ci := (← getEnv).find? c | return none
+  let us := ci.levelParams.map fun _ => Level.one
+  let (ms, _, _) ← forallMetaTelescope (ci.instantiateTypeLevelParams us)
+  let budget ← IO.mkRef 500
+  unless ← fillFrom block budget ms 0 3 (pure true) do return none
+  let v ← instantiateMVars (mkAppN (mkConst c us) ms)
+  return if v.hasMVar then none else some v
+
+/-- The eliminator `elim` of member `x` applied to the value `v`, into `Nat`: each motive
+constant (`True` where it is a proposition's), each minor premise one more than the sum of
+what it is given in `Nat`. -/
+private def eliminate (elim x : Name) (v : Expr) (block : Array (Name × Array Name)) : MetaM (Option Expr) := do
+  let ci ← getConstInfo elim
+  let ty := ci.instantiateTypeLevelParams (ci.levelParams.map fun _ => Level.one)
+  let names := ty.getForallBinderNames.toArray
+  let (ms, _, res) ← forallMetaTelescope ty
+  -- the major premise: the value, at its parameters and indices
+  let mut major := none
+  for m in ms do
+    if (← instantiateMVars (← inferType m)).getAppFn.isConstOf x then major := some m
+  let some j := major | return none
+  unless ← unifyArgs (← inferType j) (← inferType v) do return none
+  j.mvarId!.assign v
+  -- the motives
+  for i in [:ms.size] do
+    unless names[i]!.toString.startsWith "motive" do continue
+    let m := ms[i]!
+    let k ← forallTelescope (← inferType m) fun xs s => do
+      mkLambdaFVars xs (if s.isProp then mkConst ``True else mkConst ``Nat)
+    unless ← isDefEq m k do return none
+  -- the minor premises, and whatever else is left
+  for m in ms do
+    if ← m.mvarId!.isAssigned then continue
+    let t ← instantiateMVars (← inferType m)
+    let some k ← forallTelescope t fun xs b => do
+        if (← whnfR b).isConstOf ``Nat then
+          let mut sum := mkNatLit 1
+          for y in xs do
+            if (← whnfR (← inferType y)).isConstOf ``Nat then sum ← mkAdd sum y
+          return some (← mkLambdaFVars xs sum)
+        let some w ← inhabit b 3 block | return none
+        return some (← mkLambdaFVars xs w)
+      | return none
+    unless ← isDefEq m k do return none
+  unless ← isDefEq res (mkConst ``Nat) do return none
+  let e ← instantiateMVars (mkAppN (mkConst elim (ci.levelParams.map fun _ => Level.one)) ms)
+  return if e.hasMVar then none else some e
+
+/-- Computing with each data member's eliminators: `X.casesOn` compiles and runs, as Lean's own
+does, and so do `X.rec` and `X.recOn`, which Lean's own do not, on a value of each constructor
+the search finds; what runs is what the kernel reduces it to. -/
+private def computing (r : Run) (m : Member) (block : Array (Name × Array Name)) (native : Bool) :
+    TermElabM Unit := do
+  let ctors := ((block.find? (·.1 == m.name)).map (·.2)).getD #[]
+  let report := mumi.spec.showComputed.get (← getOptions)
+  let mut found := false
+  for c in ctors do
+    let some v ← valuesOf c block | continue
+    found := true
+    for (elim, claim) in [(`casesOn, Claim.evalCases), (`rec, .evalRec), (`recOn, .evalRec)] do
+      -- Lean's own recursors are not compiled
+      if native && claim == .evalRec then continue
+      let elim := m.name ++ elim
+      unless (← getEnv).contains elim do continue
+      let some e ← eliminate elim m.name v block
+        | problem r claim m!"`{elim}` could not be applied to{indentExpr v}"
+      let saved ← Core.getMessageLog
+      let out : Except MessageData Nat ← try .ok <$> evalNat e catch ex => pure (.error ex.toMessageData)
+      let logged := (← Core.getMessageLog).reportedPlusUnreported.toList.drop saved.reportedPlusUnreported.size
+        |>.filter (·.severity == .error)
+      Core.setMessageLog saved
+      match out with
+      | .error msg => problem r claim m!"`{elim}` at{indentExpr v}\ndoes not compute: {msg}"
+      | .ok n =>
+        if report then logInfo m!"`{elim}` at{indentExpr v}\ncomputes {n}"
+        unless logged.isEmpty do
+          problem r claim m!"`{elim}` at{indentExpr v}\ncomputes with errors: {MessageData.joinSep (logged.map (·.data)) ", "}"
+        -- `recOn` is `rec`'s; a reduction stuck in an encoding is given up on soon
+        unless elim.getString! == "recOn" do
+          let stmt ← mkEq e (mkNatLit n)
+          let decl := Declaration.thmDecl
+            { name := `_spec_compute_check, levelParams := [], type := stmt, value := ← mkEqRefl e }
+          let opts := maxHeartbeats.set (← getOptions) 20000
+          unless Kernel.Environment.addDecl (← getEnv).toKernelEnv opts decl matches .ok _ do
+            problem r .reduce m!"`{elim}` at{indentExpr v}\ncomputes {n}, which the kernel does not reduce it to"
+  unless found || ctors.isEmpty do
+    problem r .evalCases m!"no value of `{m.name}` was found to compute with"
+
 /-! ## The whole block -/
 
 /-- The identifiers in `s`. -/
@@ -1564,6 +1770,7 @@ def specify (r : Run) (elems : Array Syntax) (sectionVars : Array Expr) (native 
     ctorIdxRules r m params
     discrimination r m params
     matchingAtIndex r m params tys[k]!
+    computing r m (members.map fun m => (m.name, m.decl[4].getArgs.map (m.name ++ ·[3].getId))) native
   for k in [:members.size] do
     matching r members[k]! params tys[k]!
   -- a `Prop` member alone eliminates as Lean lets it; beside others, into
