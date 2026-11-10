@@ -110,7 +110,7 @@ def depth : U → Nat :=
 #guard_msgs in
 #eval depth (U.pi U.base (fun _ => U.base) (cast (Inh_base).symm trivial))
 
-/-- info: 'PropLower.Good.inh' depends on axioms: [IR.mahlo] -/
+/-- info: 'PropLower.Good.inh' depends on axioms: [IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms Good.inh
 

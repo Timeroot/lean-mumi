@@ -13,7 +13,7 @@ For a carrier written `inductive U : Type u`:
 | Option | Generated carrier | Additional axiom used | Computation |
 | --- | --- | --- | --- |
 | `mumi.mahlo false` (default) | `U : Type (u+1)` | None | Ordinary graph induction; kernel reduction and compiled execution |
-| `mumi.mahlo true` | `U : Type u` | `IR.mahlo.{u}` | Stage-based carriers; general constructor equations reduce, and recursors and decoders reduce on closed values; compiled execution |
+| `mumi.mahlo true` | `U : Type u` | `IR.mahlo.{u}` (and `Quot.sound`, through `funext`) | Stage-based carriers; general constructor equations reduce, and recursors and decoders reduce on closed values; compiled execution |
 
 Upper mode deliberately changes the declared carrier universe. Decoder result
 types are not shifted. Both modes use the same source syntax and public API.

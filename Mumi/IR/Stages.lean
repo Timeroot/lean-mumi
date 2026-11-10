@@ -141,17 +141,6 @@ def Flagged (L : Type u) := L × Bool
 /-- The flagged stages' relation: the levels'. -/
 def flagLt {L : Type u} (lt : L → L → Prop) (x y : Flagged L) : Prop := lt x.1 y.1
 
-/-- What the reflection axiom provides for a signature: levels, well-founded,
-and closed under the arguments of a node -- of the carrier staged by flagged
-levels, whose flags are inert. -/
-structure BaseModel {S : Type u} {D : S → Type v} (sig : Signature S D) where
-  Level : Type u
-  lt : Level → Level → Prop
-  wf : WellFounded lt
-  bound : ∀ s (args : Desc.Args (Stage.U sig (flagLt lt)) (Stage.decode sig (flagLt lt)) (sig s)),
-    {i : Level // Desc.All (Stage.U sig (flagLt lt)) (Stage.decode sig (flagLt lt))
-      (fun _ a => lt a.stage.1 i) (sig s) args}
-
 /-- Only stage existence and closure are assumed; the IR types and equations are derived. -/
 structure StageModel {S : Type u} {D : S → Type v} (sig : Signature S D) where
   Level : Type u

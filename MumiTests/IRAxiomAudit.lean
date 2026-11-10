@@ -32,21 +32,24 @@ run_meta do
     -- code generator reads it
     let csimpLemma := n.getString! == "_mumi_impl_eq"
     for a in axioms do
-      unless (isLower && a == ``IR.mahlo) || (stockInjectivity && a == ``propext) ||
+      -- lower mode: the reflection axiom, and `funext` (`Quot.sound`) in deriving the closure
+      -- of its flagged stages from the axiom's (`IR.model`), by which decoders reduce on
+      -- closed values
+      unless (isLower && (a == ``IR.mahlo || a == ``Quot.sound)) || (stockInjectivity && a == ``propext) ||
           (csimpLemma && a == ``Quot.sound) do
         throwError "Unexpected axiom {a} in generated IR declaration {n}"
     if axioms.contains ``IR.mahlo then mahloUsers := mahloUsers + 1
   unless mahloUsers > 0 do throwError "IR audit missed the lower mode"
-  logInfo m!"Audited {names.size} IR declarations; {mahloUsers} use the single IR.mahlo axiom. Upper mode is axiom-free apart from constructor injEq lemmas."
+  logInfo m!"Audited {names.size} IR declarations; {mahloUsers} use the single IR.mahlo axiom (with funext). Upper mode is axiom-free apart from constructor injEq lemmas."
 
 /-- info: 'IRUpper.U.rec' does not depend on any axioms -/
 #guard_msgs in
 #print axioms IRUpper.U.rec
 
-/-- info: 'IRLower.U.rec' depends on axioms: [IR.mahlo] -/
+/-- info: 'IRLower.U.rec' depends on axioms: [IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms IRLower.U.rec
 
-/-- info: 'IRMutualLower.Ctx.casesOn' depends on axioms: [IR.mahlo] -/
+/-- info: 'IRMutualLower.Ctx.casesOn' depends on axioms: [IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms IRMutualLower.Ctx.casesOn

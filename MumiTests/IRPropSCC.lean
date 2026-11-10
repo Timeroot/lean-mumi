@@ -166,7 +166,7 @@ example : Good u1 := .pi _ _ Good.base trivial (fun _ => .base)
 #guard_msgs in
 #eval depth u1
 
-/-- info: 'PropSCCLower.Good.inh' depends on axioms: [IR.mahlo] -/
+/-- info: 'PropSCCLower.Good.inh' depends on axioms: [IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms Good.inh
 
@@ -211,7 +211,7 @@ theorem Ok.base_or_pi (Γ : Ctx) (A : Ty Γ) (h : Ok Γ A) :
 #guard_msgs in
 #eval clen (Ctx.snoc .nil (.base .nil) (.base .nil))
 
-/-- info: 'PropIdxLower.Ok.base_or_pi' depends on axioms: [IR.mahlo] -/
+/-- info: 'PropIdxLower.Ok.base_or_pi' depends on axioms: [IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms Ok.base_or_pi
 

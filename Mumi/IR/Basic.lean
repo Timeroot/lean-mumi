@@ -1,6 +1,6 @@
 module
 
-public import Mumi.IR.Elimination
+public import Mumi.IR.Mahlo
 public meta import Mumi.IR.RawDef
 
 @[expose] public section

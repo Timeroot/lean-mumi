@@ -216,7 +216,7 @@ def VEls (n : Nat) : List (V n) → Type
 end
 
 example (v : V 1) : VEl 0 (.deeper v) = VEl 1 v := by simp
-/-- info: 'NestAtIndexL.V.rec' depends on axioms: [IR.mahlo] -/
+/-- info: 'NestAtIndexL.V.rec' depends on axioms: [IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms V.rec
 end NestAtIndexL

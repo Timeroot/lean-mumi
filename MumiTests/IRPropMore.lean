@@ -426,7 +426,7 @@ def Den : Code → Type
   | .list cs h => Unit
 end
 
-/-- info: 'NestedIndexL.Code.rec' depends on axioms: [IR.mahlo] -/
+/-- info: 'NestedIndexL.Code.rec' depends on axioms: [IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms Code.rec
 

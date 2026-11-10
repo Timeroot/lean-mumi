@@ -1,6 +1,6 @@
 module
 
-public import Mumi.IR.Mahlo
+public import Mumi.IR.Stages
 
 @[expose] public section
 
@@ -162,27 +162,3 @@ theorem wfAll (s : S) (a : U sig r s) : Wf sig r s a :=
     (fun _ _ s args ih => .mk s _ (allRaise sig r (Wf sig r) ih (sig s) args)) s a
 
 end IR.Stage
-
-namespace IR.Raw
-
-variable {S : Type u} {D : S → Type (u+1)} (sig : Signature S D)
-
-noncomputable def view (s : S) (a : U sig s) : Desc.Args (U sig) (decode sig) (sig s) :=
-  Stage.view sig (model sig).lt s a
-
-theorem decode_view (s : S) (a : U sig s) :
-    Desc.eval (U sig) (decode sig) (sig s) (view sig s a) = decode sig s a :=
-  Stage.decode_view sig (model sig).lt s a
-
-@[elab_as_elim] noncomputable def induction {C : (s : S) → U sig s → Sort w}
-    (step : Stage.Step sig (model sig).lt C) (s : S) (a : U sig s) : C s a :=
-  Stage.induction sig (model sig).lt step s a
-
-/-- Well-founded along a value's actual children. -/
-abbrev Wf (s : S) (a : U sig s) : Prop := Stage.Wf sig (model sig).lt s a
-
-@[elab_as_elim] noncomputable def inductionW {C : (s : S) → U sig s → Sort w}
-    (step : Stage.StepW sig (model sig).lt C) (s : S) (a : U sig s) (h : Wf sig s a) : C s a :=
-  Stage.inductionW sig (model sig).lt step s a h
-
-end IR.Raw

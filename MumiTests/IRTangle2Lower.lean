@@ -79,7 +79,7 @@ def w2 : W A.nil PUnit.unit (B.leaf A.nil PUnit.unit) e0 (G _ _ _ e0 + 1 + 1) :=
 -- a closed `E.up` sits at a nested index, where the kernel cannot see the
 -- closed `F (A.cons …)` its index needs, so it is not run here; see the file
 -- one universe up
-/-- info: 'Tangle2L.height' depends on axioms: [IR.mahlo] -/
+/-- info: 'Tangle2L.height' depends on axioms: [IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms height
 

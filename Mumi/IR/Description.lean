@@ -116,6 +116,35 @@ theorem eval_mapAll {Y : S → Type u} {decodeY : (s : S) → Y s → D s}
       (congrArg (fun interpretation => fun a => interpretation (sort a) (xs a) (h.1 a)) hf).symm _).trans
         (ih _ rest h.2)
 
+/-- A predicate on every recursive occurrence of a mapped argument is one on the
+original's, at the images. -/
+theorem All_map {Y : S → Type u} {decodeY : (s : S) → Y s → D s}
+    (f : (s : S) → X s → Y s) (hf : (fun s x => decodeY s (f s x)) = decode)
+    (P : (s : S) → Y s → Prop) {s : S} (d : Desc D s) (args : Args X decode d) :
+    All Y decodeY P d (map f hf d args) ↔ All X decode (fun s x => P s (f s x)) d args := by
+  subst hf
+  induction d with
+  | ret value => exact Iff.rfl
+  | sigma A next ih => exact ih args.1 args.2
+  | delta A sort next ih =>
+    exact ⟨fun h => ⟨h.1, (ih _ args.2).1 h.2⟩, fun h => ⟨h.1, (ih _ args.2).2 h.2⟩⟩
+
+theorem All_of_forall (P : (s : S) → X s → Prop) (h : ∀ s x, P s x) {s : S} :
+    (d : Desc D s) → (args : Args X decode d) → All X decode P d args := by
+  intro d
+  induction d with
+  | ret value => intro _; exact True.intro
+  | sigma A next ih => intro args; exact ih args.1 args.2
+  | delta A sort next ih => intro args; exact ⟨fun a => h _ _, ih _ args.2⟩
+
+theorem All_imp {P Q : (s : S) → X s → Prop} (h : ∀ s x, P s x → Q s x) {s : S} :
+    (d : Desc D s) → (args : Args X decode d) → All X decode P d args → All X decode Q d args := by
+  intro d
+  induction d with
+  | ret value => intro _ _; exact True.intro
+  | sigma A next ih => intro args hp; exact ih args.1 args.2 hp
+  | delta A sort next ih => intro args hp; exact ⟨fun a => h _ _ (hp.1 a), ih _ args.2 hp.2⟩
+
 /-! ### Positions
 
 The recursive positions of one layer: a value's actual children, as opposed

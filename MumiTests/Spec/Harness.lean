@@ -47,8 +47,8 @@ were the restriction lifted:
   value of fails `inhabited`, which a test marks only where the type has none; and the code that
   runs is proven theirs (`proven`): unfolding the eliminators meets no unchecked
   `implemented_by`, only recursors' copies by structural recursion with `@[csimp]` lemmas;
-* no axiom in any of it, but `propext` in an `injEq` and `IR.mahlo` under
-  `mumi.mahlo`.
+* no axiom in any of it, but `propext` in an `injEq` and `IR.mahlo` and `Quot.sound`
+  under `mumi.mahlo`.
 
 Types must agree up to definitional equality, binder names, annotations and
 universes exactly, and no internal name (`_ir_…`, `_nested…`, `nested_…`) may
@@ -1840,9 +1840,10 @@ def specify (r : Run) (elems : Array Syntax) (sectionVars : Array Expr) (native 
       mkForallFVars bs (← instantiateMVars ty)
     discard <| checkConst r .decoders name sig (innerNames := false)
     decoderRules r name d[1]
-  -- the axioms: none but `IR.mahlo` under `mumi.mahlo`, and `propext` in an `injEq`
+  -- the axioms: none but `IR.mahlo` and `Quot.sound` under `mumi.mahlo` (`funext` derives the
+  -- closure of the engine's flagged stages from the axiom's, `IR.model`), and `propext` in an `injEq`
   for c in (← r.checked.get).toList.eraseDups do
-    let allowed := (if upper then #[] else #[``IR.mahlo]) ++ (if c.getString! == "injEq" then #[``propext] else #[])
+    let allowed := (if upper then #[] else #[``IR.mahlo, ``Quot.sound]) ++ (if c.getString! == "injEq" then #[``propext] else #[])
     let extra := (← collectAxioms c).filter (!allowed.contains ·)
     unless extra.isEmpty do problem r .axioms m!"`{c}` depends on axioms {extra.toList}"
 

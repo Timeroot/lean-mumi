@@ -50,7 +50,7 @@ def size : A → Nat :=
     (fun _ _ ihx => ihx) (fun _ _ _ _ _ ihx ihb _ => ihx + ihb)
     (fun _ _ _ _ _ _ => ()) (fun _ _ _ _ _ _ _ _ => ())
 
-/-- info: 'TangleL.size' depends on axioms: [IR.mahlo] -/
+/-- info: 'TangleL.size' depends on axioms: [IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms size
 

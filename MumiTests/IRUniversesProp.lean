@@ -144,11 +144,11 @@ example : P a1 := P.one A.a0 (fun _ => A.a0) P.zero B.b0 (cast G_b0.symm (Type 1
 #guard_msgs in
 #eval sizeB b1
 
-/-- info: 'UnivPropLower.sizeB' depends on axioms: [IR.mahlo] -/
+/-- info: 'UnivPropLower.sizeB' depends on axioms: [IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms sizeB
 
-/-- info: 'UnivPropLower.P.depth_pos' depends on axioms: [IR.mahlo] -/
+/-- info: 'UnivPropLower.P.depth_pos' depends on axioms: [IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms P.depth_pos
 
@@ -265,7 +265,7 @@ theorem Fine.base_or_pi (Γ : Ctx) (A : Ty Γ) (h : Fine Γ A) : A = Ty.base Γ 
 #guard_msgs in
 #eval bsize (Big.over .nil (.base .nil) (cast (Val_base .nil).symm 3) .top fun _ => .top)
 
-/-- info: 'MixIdxLower.bsize' depends on axioms: [IR.mahlo] -/
+/-- info: 'MixIdxLower.bsize' depends on axioms: [IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms bsize
 
@@ -352,7 +352,7 @@ theorem P.t (a : A.{u}) (h : P a) : a = A.a0 ∨ 0 < depth a := by
   | zero => exact .inl rfl
   | one x f h b k => exact .inr (Nat.succ_pos _)
 
-/-- info: 'PolyMixLower.sizeB' depends on axioms: [IR.mahlo] -/
+/-- info: 'PolyMixLower.sizeB' depends on axioms: [IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms sizeB
 
