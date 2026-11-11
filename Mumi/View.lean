@@ -1077,6 +1077,17 @@ def addMeasureSpecs (numParams : Nat) (mem : Name) (ctors : Array Name) (first :
             rhs ← mkAdd rhs (← sizeOfTerm f)
           let all := cps ++ insts ++ fields
           let type ← mkForallFVars all (mkApp3 (mkConst ``Eq [1]) (mkConst ``Nat) lhs rhs)
+          -- the parameters as Lean binds them in a spec: implicit, under the type's names (an
+          -- index Lean promotes is a constructor's field, written explicit and named its own way)
+          let names ← if (← getEnv).contains (mem ++ `casesOn) then
+              pure ((← getConstInfo (mem ++ `casesOn)).type.getForallBinderNames.take numParams).toArray
+            else pure #[]
+          let rec asParams (k : Nat) (e : Expr) : Expr := match k, e with
+            | k + 1, .forallE n d b bi =>
+              .forallE (names[numParams - (k + 1)]?.getD n) d (asParams k b)
+                (if bi.isExplicit then .implicit else bi)
+            | _, e => e
+          let type := asParams numParams type
           let byRfl ← mkLambdaFVars all (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Nat) lhs)
           let env ← getEnv
           try

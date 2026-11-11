@@ -27,7 +27,7 @@ were the restriction lifted:
   the indices implicit, the universes the motive's and then the member's.
   Where a hypothesis at a proof field cannot be stated, its index going
   through what the recursion cannot follow, the block is a *gap*: it is to be
-  rejected, or, under `mumi.partialRecursors`, declared without it;
+  rejected;
 * `X.recOn` and `X.casesOn` as Lean derives them, `X.c.inj` and `X.c.injEq` as
   Lean states them;
 * `cases` on every member, and `induction` on a lone one;
@@ -58,6 +58,9 @@ unless listed `(simp := [...])` (only by `simp` with its lemma) or
 `(unproven := [...])` (no lemma states it).  `(xfail := [rec, injEq, …])` marks
 the kinds of claim a block is known to fail: they are then not reported, but a
 listed kind that holds is.  `(rejects)` says the block is to be refused.
+`(inhabited := [t, …])` gives values of the block's members to compute with,
+where the search finds none: each is the value of its constructor, and offered
+first wherever the search wants a value of its type.
 -/
 
 namespace Mumi.Spec
@@ -103,8 +106,8 @@ structure Run where
   simpRules : Array Name
   /-- The rules no lemma states. -/
   unproven : Array Name
-  /-- Under `mumi.partialRecursors`: a hypothesis that cannot be stated is left out. -/
-  partialRecs : Bool
+  /-- Values of the members written with the block, `(inhabited := [t, …])`. -/
+  witnesses : Array Syntax := #[]
 
 private def problem (r : Run) (c : Claim) (m : MessageData) : MetaM Unit := r.problems.modify (·.push (c, m))
 
@@ -741,10 +744,9 @@ private def recursion (r : Run) (b : Block) (targets : Array Target) (large : Bo
   withLocalDecls minorDecls fun minors => do
   let gaps ← gaps.get
   unless gaps.isEmpty do
-    unless r.partialRecs do
-      problem r .gap m!"the recursor cannot state{indentD (MessageData.joinSep gaps.toList "\n")}\n\
-        so the block is to be rejected, or declared without them under `mumi.partialRecursors`"
-      return
+    problem r .gap m!"the recursor cannot state{indentD (MessageData.joinSep gaps.toList "\n")}\n\
+      so the block is to be rejected"
+    return
   let hypGaps ← hypGaps.get
   -- a recursor's universes: the motive's first, `u` or the first `u_i` the member's do not use
   let levelsOf (owner : Name) (sorted : Bool) (joint := true) : TermElabM (List Name) := do
@@ -1276,6 +1278,8 @@ structure Values where
   ctors : Array (Name × Array Name)
   /-- With whether the kernel takes each by `rfl`: then a value of one side is one of the other. -/
   eqns : Array (Name × Bool)
+  /-- Values written with the block (`inhabited`), offered first. -/
+  witnesses : Array Expr := #[]
 
 /-- `want` and `have_` made one, applications of one constant: a bare variable in `want` set to
 the argument there, the rest unified.  Setting it unchecked saves unfolding a decoder to see an
@@ -1308,6 +1312,12 @@ private partial def search (block : Values) (budget : IO.Ref Nat) (ty : Expr)
     if ← k v then return true
     s.restore
     return false
+  -- a value written with the block, where its type is the one wanted
+  for w in block.witnesses do
+    let s ← saveState
+    if ← isDefEq (← inferType w) ty then
+      if ← offer w then return true
+    s.restore
   if let .sort l := ty then
     let l := l.normalize
     return ← offer <| if l.isZero then mkConst ``True else if l == Level.one then mkConst ``Nat
@@ -1397,6 +1407,8 @@ private def inhabit (ty : Expr) (fuel : Nat) (block : Values) : MetaM (Option Ex
 
 /-- A value of constructor `c` of a member, if the search finds one, at each universe one. -/
 private def valuesOf (c : Name) (block : Values) : MetaM (Option Expr) := do
+  -- a value written with the block, of this constructor
+  if let some w := block.witnesses.find? (·.getAppFn.constName? == some c) then return some w
   let some ci := (← getEnv).find? c | return none
   let us := ci.levelParams.map fun _ => Level.one
   let (ms, _, _) ← forallMetaTelescope (ci.instantiateTypeLevelParams us)
@@ -1531,6 +1543,8 @@ private def fixedIndices (members : Array Member) (params : Array Expr) (tys : A
           unless fields[i]? == resArgs[i]? && fields[i]?.isSome do mask := mask.set! i false
         for f in fields do
           for e in ← carrierApps names (← instantiateMVars (← inferType f)) do
+            -- the occurrence itself, not the partial applications inside it
+            unless e.getAppNumArgs == params.size + arity do continue
             let eArgs := e.getAppArgs.extract params.size e.getAppArgs.size
             for i in [:arity] do
               unless eArgs[i]? == resArgs[i]? && eArgs[i]?.isSome do mask := mask.set! i false
@@ -1810,7 +1824,14 @@ def specify (r : Run) (elems : Array Syntax) (sectionVars : Array Expr) (native 
       for c in cs do
         let q := ruleName (ns ++ d[1][1][0].getId) c
         if let some ci := (← getEnv).find? q then eqns := eqns.push (q, ← kernelRfl ci.type)
-  let values : Values := { ctors := allCtors, eqns }
+  let mut witnesses := #[]
+  for w in r.witnesses do
+    let e ← Term.elabTerm w none
+    Term.synthesizeSyntheticMVarsNoPostponing
+    let e ← instantiateMVars e
+    if e.hasMVar then throwErrorAt w "`inhabited` wants a closed value, not{indentExpr e}"
+    witnesses := witnesses.push e
+  let values : Values := { ctors := allCtors, eqns, witnesses }
   for k in data do
     let m := members[k]!
     for c in m.decl[4].getArgs do
@@ -1855,7 +1876,8 @@ only by `simp`; `(unproven := [d_c, …])` those that hold neither way;
 `(xfail := [rec, injEq, …])` the kinds of claim known to fail; `(rejects)` that
 the block is to be refused. -/
 syntax specOption := "(" ident (" := " "[" ident,* "]")? ")"
-syntax (name := mumiSpec) "mumi_spec" specOption* ppLine command : command
+syntax specWitness := "(" &"inhabited" " := " "[" term,* "]" ")"
+syntax (name := mumiSpec) "mumi_spec" (atomic(specWitness) <|> specOption)* ppLine command : command
 
 /-- The declarations of a block: a `mutual`'s, or one declaration. -/
 private def blockElems (cmd : Syntax) : Option (Array Syntax) :=
@@ -1869,7 +1891,11 @@ private def blockElems (cmd : Syntax) : Option (Array Syntax) :=
   let mut unproven := #[]
   let mut xfail : Array Claim := #[]
   let mut rejects := false
+  let mut witnesses := #[]
   for o in stx[1].getArgs do
+    if o.isOfKind ``specWitness then
+      witnesses := witnesses ++ o[4].getSepArgs
+      continue
     let names := if o[2].getNumArgs == 0 then #[] else o[2][2].getSepArgs
     match o[1].getId with
     | `simp => simpRules := simpRules ++ names.map (ns ++ ·.getId)
@@ -1880,7 +1906,7 @@ private def blockElems (cmd : Syntax) : Option (Array Syntax) :=
           | throwErrorAt n "unknown claim `{n.getId}`: one of {Claim.all.map (·.1)}"
         xfail := xfail.push c
     | `rejects => rejects := true
-    | k => throwErrorAt o[1] "unknown mumi_spec option `{k}`: `simp`, `unproven`, `xfail` or `rejects`"
+    | k => throwErrorAt o[1] "unknown mumi_spec option `{k}`: `simp`, `unproven`, `xfail`, `inhabited` or `rejects`"
   let cmd := stx[2]
   let n := (← get).messages.reportedPlusUnreported.size
   if rejects then
@@ -1907,11 +1933,10 @@ private def blockElems (cmd : Syntax) : Option (Array Syntax) :=
   let problems ← IO.mkRef #[]
   let stated ← IO.mkRef #[]
   let checked ← IO.mkRef #[]
-  let r : Run := { problems, stated, checked, simpRules, unproven, partialRecs := false }
+  let r : Run := { problems, stated, checked, simpRules, unproven, witnesses }
   -- under the block's own `set_option … in`
   withSetOptionIn (fun inner => do
     let some elems := blockElems inner | throwErrorAt cmd "mumi_spec expects a `mutual` block or an `inductive`"
-    let r := { r with partialRecs := mumi.partialRecursors.get (← getOptions) }
     -- the block's syntax elaborated again, but recorded nowhere: no linter sees it
     ctorTypes.set {}
     -- the checks have a budget each, and a large block has many

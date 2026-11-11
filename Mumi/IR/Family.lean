@@ -223,6 +223,11 @@ def Block.graphLevel (b : Block) (m : Member) : String :=
 a denesting is. -/
 initialize nestedPrefix : IO.Ref String ← IO.mkRef ""
 
+/-- Blocks whose eliminators were declared under `_ir_unpromoted_` names, to be restated with
+their first indices as parameters (`Mumi.IR.Promote`): the members, the number of parameters,
+the number of indices promoted. -/
+initialize promotions : IO.Ref (Array (Array Name × Nat × Nat)) ← IO.mkRef #[]
+
 /-- Whether a block of inductives alone is this encoding's too: one whose well-formedness has to be
 one `mutual` with its proofs, which only this encoding has it as (`Mumi.IndInd`'s routing says when). -/
 initialize carriersHere : IO.Ref Bool ← IO.mkRef false
@@ -3883,6 +3888,34 @@ def isIndexed (elems : Array Syntax) : CommandElabM Bool := do
     if hasImplicit e then return true
   return false
 
+/-- How many leading indices Lean would promote to parameters (`inductive.autoPromoteIndices`):
+a prefix of those that, in every constructor of every member, are the constructor's own field at
+their place, passed along unchanged at every recursive field, at one type throughout.  Read off
+the syntax; a block with a `Prop` member, a nesting or an index of carrier type promotes none. -/
+private def promotable (b : Block) : CommandElabM Nat := do
+  unless inductive.autoPromoteIndices.get (← getOptions) do return 0
+  if b.members.isEmpty || b.members.any (·.prop) then return 0
+  if b.members.any fun m => m.pubIndices.size != m.indices.size then return 0
+  let some first := b.members[0]? | return 0
+  let text (s : Syntax) : String := ((s.reprint.getD "").trimAscii.toString)
+  let isName (s : Syntax) (n : Name) : Bool := s.isIdent && s.getId == n
+  let mut k := 0
+  repeat
+    let some ix := first.indices[k]? | break
+    let ok := b.members.all fun m => (m.indices[k]?.any fun x =>
+        x.member.isNone && text x.type == text ix.type) &&
+      m.ctors.all fun c =>
+        c.lower.isNone && (c.fields[k]?.any fun f =>
+          f.target.isNone && f.value.isNone && f.domain.isEmpty && text f.type == text ix.type &&
+          (c.result[k]?.any (isName · f.name)) &&
+          (c.fields.extract 0 k).all (fun g => g.target.isNone) &&
+          c.fields.all fun g => match g.target with
+            | some (_, args) => args[k]?.any (isName · f.name)
+            | none => true)
+    unless ok do break
+    k := k + 1
+  return k
+
 def elaborate (elems : Array Syntax) : CommandElabM Unit := do
   let b ← readBlock elems
   let b := { b with elimPrefix := ← nestedPrefix.get }
@@ -3892,6 +3925,15 @@ def elaborate (elems : Array Syntax) : CommandElabM Unit := do
   let b := if internalFor b (← jointMembers.get).isSome then { b with internal := true, elimPrefix := "_ir_elim_" } else b
   -- with nothing to decode, the written universe is where the graph is, and no reflection is asked for
   let b := { b with atWritten := (← carriersHere.get) && b.decoders.isEmpty }
+  -- indices Lean would promote: the eliminators are declared under `_ir_unpromoted_` names and
+  -- restated over the promoted ones once the block is (`Mumi.IR.Promote`)
+  let b ← do
+    if !b.elimPrefix.isEmpty || b.internal then pure b else
+    let p ← promotable b
+    if p == 0 then pure b else
+    let ns ← getCurrNamespace
+    promotions.modify (·.push (b.members.map (ns ++ ·.name), b.params.size, p))
+    pure { b with elimPrefix := "_ir_unpromoted_" }
   if mumi.mahlo.get (← getOptions) && !b.atWritten then
     elaborateLower { b with lower := true } order
     return

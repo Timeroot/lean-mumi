@@ -449,7 +449,10 @@ end
 end NestedIndexAtIndexField
 
 namespace NestedIndexAtIndexBeside
-mumi_spec (simp := [V.rec_many, V.casesOn_many])
+-- Lean promotes `n` to a parameter, through the nesting as well (`List (R n)` at every
+-- occurrence); a nested block's eliminators are not restated so yet (`Mumi.IR.Promote` takes
+-- blocks with no nesting), so they keep the index
+mumi_spec (simp := [V.rec_many, V.casesOn_many]) (xfail := [rec, recOn, casesOn, sizeOf, rules])
 mutual
 inductive V : Nat → Type where
   | base (n : Nat) : V n
@@ -462,10 +465,11 @@ def f : (n : Nat) → V n → Type
 end
 end NestedIndexAtIndexBeside
 
--- an index every constructor fixes to a field: Lean promotes it to a parameter, the encoding
--- does not (`IRFamily`); its `Good` was once promoted, and the block failed here
+-- an index every constructor fixes to a field: Lean promotes it to a parameter, and so do the
+-- eliminators here, restated over the encoding's (`IRFamily`); its `Good` was once promoted, and
+-- the block failed here
 namespace PromotableIndex
-mumi_spec (xfail := [rec, recOn, casesOn, sizeOf])
+mumi_spec
 mutual
 inductive V : Nat → Type where
   | base (n : Nat) : V n
@@ -473,6 +477,36 @@ def f : (n : Nat) → V n → Type
   | _, .base n => Fin n
 end
 end PromotableIndex
+
+-- a promoted index beside one that stays an index, under recursive fields and a recursive decoder:
+-- Lean promotes the `Nat` (each constructor's own first field, passed along unchanged), not the
+-- `Bool`
+namespace PromotedBesideL
+mumi_spec
+mutual
+inductive W : Nat → Bool → Type where
+  | leaf (n : Nat) : W n true
+  | node (n : Nat) (b : Bool) (l : W n b) (r : W n false) : W n true
+def g : (n : Nat) → (b : Bool) → W n b → Type
+  | _, _, .leaf n => Fin n
+  | _, _, .node n b l r => g n b l × g n false r
+end
+
+/-- info: @W.rec : {a : Nat} →
+  {motive : (a_1 : Bool) → W a a_1 → Sort u_1} →
+    motive true (W.leaf a) →
+      ((b : Bool) → (l : W a b) → (r : W a false) → motive b l → motive false r → motive true (W.node a b l r)) →
+        {a_1 : Bool} → (t : W a a_1) → motive a_1 t -/
+#guard_msgs in
+#check @W.rec
+
+def size {n : Nat} {b : Bool} (w : W n b) : Nat :=
+  W.rec (motive := fun _ _ => Nat) 1 (fun _ _ _ sl sr => sl + sr + 1) w
+/-- info: 1 -/
+#guard_msgs in
+#eval size (W.leaf 3)
+example (n : Nat) : size (W.leaf n) = 1 := by ir_kernel_rfl
+end PromotedBesideL
 
 -- a decoder binds the indices of its carrier, in order, just before it
 reject_ir "bound in order just before it" in

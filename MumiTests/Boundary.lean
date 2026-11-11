@@ -313,24 +313,6 @@ inductive Ok : Ctx → Prop where
   | nil : Ok .nil
 end
 
-/-! Under `mumi.partialRecursors` the block is to be declared with the recursor
-it can have, the hypothesis at `h` left out, and pinned by `mumi_spec` there.
-What it does today -- and so what to work on -- is reject it all the same. -/
-
-/--
-error: The proof field `h` of `MumiTests.Boundary.Gap.Ctx.many` mentions a data member of the block in its type, so erasing it would not be definitionally invisible:
-  Ok (List.headD Γs Γ)
--/
-#guard_msgs in
-set_option mumi.partialRecursors true in
-mutual
-inductive Ctx : Type where
-  | nil : Ctx
-  | many (Γ : Ctx) (Γs : List Ctx) (h : Ok (Γs.headD Γ)) : Ctx
-inductive Ok : Ctx → Prop where
-  | nil : Ok .nil
-end
-
 end Gap
 
 end MumiTests.Boundary

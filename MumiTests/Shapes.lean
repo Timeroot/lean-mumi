@@ -658,7 +658,10 @@ the recursor is stated over `WFTree`, `Tree` and `Tree.WF` themselves.
 
 namespace IdxW
 
-mumi_spec (simp := [R.rec_mk, R.rec_1_mk, R.rec_2_node, R.casesOn_mk])
+-- Lean promotes `n` to a parameter, through the nesting as well (`List (R n)` at every
+-- occurrence); a nested block's eliminators are not restated so yet (`Mumi.IR.Promote` takes
+-- blocks with no nesting), so they keep the index
+mumi_spec (simp := [R.rec_mk, R.rec_1_mk, R.rec_2_node, R.casesOn_mk]) (xfail := [rec, recOn, casesOn, sizeOf, rules])
 inductive R : Nat → Type where
   | tip (n : Nat) : R n
   | mk (n : Nat) (x : WFTree (R n)) : R n

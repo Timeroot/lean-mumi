@@ -510,7 +510,10 @@ end NestedIndexAtIndexField
 
 -- the same copy reached from a field elsewhere in the block, over the fibre at its index
 namespace NestedIndexAtIndexBeside
-mumi_spec (simp := [V.rec_many, V.casesOn_many])
+-- Lean promotes `n` to a parameter, through the nesting as well (`List (R n)` at every
+-- occurrence); a nested block's eliminators are not restated so yet (`Mumi.IR.Promote` takes
+-- blocks with no nesting), so they keep the index
+mumi_spec (simp := [V.rec_many, V.casesOn_many]) (xfail := [rec, recOn, casesOn, sizeOf, rules])
 mutual
 inductive V : Nat → Type where
   | base (n : Nat) : V n
@@ -526,12 +529,13 @@ end NestedIndexAtIndexBeside
 /-! ### An index every constructor fixes to a field of its own
 
 Lean promotes such an index to a parameter, `V.rec : {a : Nat} → {motive :
-V a → Sort u} → …`; the encoding keeps it an index (its own inductives are
-declared with `inductive.autoPromoteIndices` off, which they once were not, and
-the block failed to elaborate), so the eliminators are not Lean's. -/
+V a → Sort u} → …`.  The encoding keeps it an index (its own inductives are
+declared with `inductive.autoPromoteIndices` off), declares its eliminators
+under `_ir_unpromoted_` names, and restates them in Lean's promoted shape
+(`Mumi.IR.Promote`): the index a parameter, each motive and minor premise at it. -/
 
 namespace PromotableIndex
-mumi_spec (xfail := [rec, recOn, casesOn, sizeOf])
+mumi_spec
 mutual
 inductive V : Nat → Type where
   | base (n : Nat) : V n
@@ -540,7 +544,38 @@ def f : (n : Nat) → V n → Type
 end
 
 example : f 2 (V.base 2) = Fin 2 := rfl
+example (a : Nat) (v : V a) : True := by induction v; trivial
 end PromotableIndex
+
+-- a promoted index beside one that stays an index, under recursive fields and a recursive decoder:
+-- Lean promotes the `Nat` (each constructor's own first field, passed along unchanged), not the
+-- `Bool`
+namespace PromotedBeside
+mumi_spec
+mutual
+inductive W : Nat → Bool → Type where
+  | leaf (n : Nat) : W n true
+  | node (n : Nat) (b : Bool) (l : W n b) (r : W n false) : W n true
+def g : (n : Nat) → (b : Bool) → W n b → Type
+  | _, _, .leaf n => Fin n
+  | _, _, .node n b l r => g n b l × g n false r
+end
+
+/-- info: @W.rec : {a : Nat} →
+  {motive : (a_1 : Bool) → W a a_1 → Sort u_1} →
+    motive true (W.leaf a) →
+      ((b : Bool) → (l : W a b) → (r : W a false) → motive b l → motive false r → motive true (W.node a b l r)) →
+        {a_1 : Bool} → (t : W a a_1) → motive a_1 t -/
+#guard_msgs in
+#check @W.rec
+
+def size {n : Nat} {b : Bool} (w : W n b) : Nat :=
+  W.rec (motive := fun _ _ => Nat) 1 (fun _ _ _ sl sr => sl + sr + 1) w
+/-- info: 1 -/
+#guard_msgs in
+#eval size (W.leaf 3)
+example (n : Nat) : size (W.leaf n) = 1 := by ir_kernel_rfl
+end PromotedBeside
 
 -- a proposition at a copy indexed by an earlier index: its recursion is built with the data's,
 -- which takes one index at a nesting

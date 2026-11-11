@@ -841,8 +841,9 @@ starts to hold is reported, so the marks are a list of what to work on next
 
 A recursor that cannot be stated in full -- a proof field whose index the
 recursion cannot follow, as `Ok (Γs.headD .nil)` -- is a *gap*: the block is to
-be rejected, or, under `set_option mumi.partialRecursors true`, declared
-without those hypotheses.  `mumi_spec (rejects)` pins a rejection.
+be rejected.  `mumi_spec (rejects)` pins a rejection.  The computing claims
+run the eliminators on a value of each constructor the harness finds; where it
+finds none, `(inhabited := [t, …])` gives it values to use instead.
 
 What a test file states beside a `mumi_spec` is what the specification leaves
 out: values computed and run, functions defined through the recursors, the

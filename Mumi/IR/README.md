@@ -417,7 +417,9 @@ Current restrictions are explicit:
   `induction … using U.rec` with every motive); each of these is refused with a
   message saying so. An index every constructor fixes to a field of its own
   (`V : Nat → Type` with `base (n : Nat) : V n` alone), which Lean promotes to a
-  parameter, stays an index here, so the eliminators are not Lean's.
+  parameter, stays an index in the encoding, and the eliminators are restated in
+  Lean's promoted shape (`Mumi.IR.Promote`): `V.rec : {a : Nat} → {motive : V a →
+  Sort u} → motive (V.base a) → (t : V a) → motive t`, its rules `rfl`.
 - Shared parameters must be typed and repeated identically on all
   declarations, bound as the author wishes: explicit, implicit
   (`inductive U {α : Type}`, which a carrier is then written without inside
@@ -520,9 +522,8 @@ Run `lake test`, or `lake build Mumi MumiTests`.
 Most blocks are tested by specification with `mumi_spec`, as the main README's
 "Testing against a specification" describes; for an induction-recursion the
 one thing the specification takes from the mode is the universe of an
-upper-mode carrier.  What the IR frontend does not yet give -- `inj`/`injEq`,
-the joint recursor over a block's `Prop` members and across universes,
-`casesOn` named as Lean names it -- is marked at each block with `xfail`.
+upper-mode carrier.  What the IR frontend does not yet give is marked at each
+block with `xfail`.
 `MumiTests/IRUpper.lean` and `MumiTests/IRLower.lean` are written out by hand,
 as a reader's first stop.
 

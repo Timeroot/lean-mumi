@@ -11,6 +11,7 @@ public meta import Mumi.Elab
 public meta import Mumi.Rescue
 public meta import Mumi.IR.Frontend
 public meta import Mumi.IR.Family
+public meta import Mumi.IR.Promote
 public import Mumi.IR.Basic
 public meta import Mumi.IR.RawDef
 public meta import Lean.Elab.Declaration
@@ -56,6 +57,10 @@ namespace Mumi
 `inj` and `injEq` for the constructors of the data members an induction-recursion
 declared as definitions, read back through each member's `casesOn`. -/
 meta def publishIRInjs (elems : Array Syntax) : CommandElabM Unit := do
+  -- indices Lean would promote to parameters: the eliminators restated so
+  for (members, np, p) in ← IndRec.Family.promotions.modifyGet (·, #[]) do
+    try liftTermElabM <| IR.Promote.promoteBlock members np p
+    catch e => logError m!"could not restate the eliminators of {members} with {p} promoted indices: {e.toMessageData}"
   let ns ← getCurrNamespace
   let mut data : Array (Name × Array Name) := #[]
   let mut params := 0

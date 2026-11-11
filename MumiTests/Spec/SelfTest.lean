@@ -471,4 +471,29 @@ inductive W' : Type where
   | leaf (n : Nat)
   | node (l r : W')
 
+/-! Values deeper than the search goes are not found: `inhabited` says so.  Written with the
+block, `(inhabited := [t])`, a value is the one its constructor computes with, and offered first
+wherever the search wants one of its type. -/
+
+/-- error: [inhabited] no value of `Computing.Deep.A` was found to compute with -/
+#guard_msgs in
+mumi_spec
+mutual
+inductive Deep.A : Type where | mk (b : Deep.B)
+inductive Deep.B : Type where | mk (c : Deep.C)
+inductive Deep.C : Type where | mk (d : Deep.D)
+inductive Deep.D : Type where | mk (e : Deep.E)
+inductive Deep.E : Type where | base
+end
+
+#guard_msgs in
+mumi_spec (inhabited := [Witnessed.A.mk (.mk (.mk (.mk .base)))])
+mutual
+inductive Witnessed.A : Type where | mk (b : Witnessed.B)
+inductive Witnessed.B : Type where | mk (c : Witnessed.C)
+inductive Witnessed.C : Type where | mk (d : Witnessed.D)
+inductive Witnessed.D : Type where | mk (e : Witnessed.E)
+inductive Witnessed.E : Type where | base
+end
+
 end Computing
