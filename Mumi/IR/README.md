@@ -200,8 +200,8 @@ Its restrictions, beyond the general ones below:
 
 - A decoder is `def f (params) : (i₁ : I₁) → … → (iₙ : Iₙ) → X params i₁ … iₙ → R`:
   the carrier's indices bound in order just before it, at exactly those names.
-  Its equations take one pattern per index (`_` or a name) and one flat
-  constructor pattern.
+  Its equations take one pattern per index (`_` or a name) and a constructor
+  pattern, read as the next item says.
 - An index domain that mentions a carrier is that carrier applied outright to
   its indices; `List Ctx` is not one, except for a proposition, which is
   declared over the copy of the nesting and read back at `ofOrig`
@@ -453,17 +453,26 @@ Current restrictions are explicit:
   a type, `(hb : ∀ x, Good (b x))`, is left to inference; what a clause says is
   passed through as the term it is, whatever notation it uses.
 - Decoder headers have the form `def f (params) : U params → Result` or
-  `def f (params) : (a : U params) → Result a`. Equations have exactly one flat
-  constructor pattern with named variables, one equation per constructor.
-  Recursive calls must explicitly name the decoder, repeat its explicit shared
-  parameters unchanged, and target an earlier recursive field (possibly applied to its arguments).
+  `def f (params) : (a : U params) → Result a`. The equations are written as a
+  `def`'s are and read into one per constructor (`flattenEquations`): `_` for a
+  field the clause does not use; a catch-all, `| _ => r`, covering every
+  constructor no earlier equation does; several equations of one constructor, or
+  a nested pattern on a field of no carrier type (`| .fin 0 => …`, `| .fin (n+1)
+  => …`), read as one whose right side is a `match` on those fields.  A field of
+  carrier type is read only through decoders, so its pattern is a name or `_`; a
+  nested pattern into it is refused.  Recursive calls must explicitly name the
+  decoder, repeat its explicit shared parameters unchanged, and target a
+  recursive field (possibly applied to its arguments) -- any of them, in a
+  clause; in a later field's type, an earlier one.  A termination annotation is
+  accepted and ignored: a decoder recurses structurally by construction
+  (`MumiTests/IREquations.lean`).
 - A constructor in an index term or a clause may be written `.c`; when the
   block is read it is given its full name, applied to the parameters with `@`,
   so that it is read the same where no expected type resolves the dot.
 - Use simple declaration names inside a `namespace`. A documentation comment
   on a member, a constructor or a decoder goes onto the public declaration;
-  attributes, other modifiers, `deriving`, `where` declarations, and
-  termination annotations are not yet supported.
+  attributes, other modifiers, `deriving` and `where` declarations are not yet
+  supported.
 - This is syntax-directed translation, not arbitrary Lean term elaboration:
   opaque binding macros and hidden/aliased recursive occurrences are outside
   its contract. Ordinary lambdas, dependent function types, lets, and matches

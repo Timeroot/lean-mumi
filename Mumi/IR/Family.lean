@@ -867,9 +867,19 @@ private def readBlock (elems : Array Syntax) : CommandElabM Block := do
       checkTermBinders (globalNames ++ params.map (·.name) ++ args.map (·.name)) result
       unless d[3].isOfKind ``Parser.Command.declValEqns do throwErrorAt d[3] "IR prototype requires equation-style decoder definitions"
       let eqns := d[3][0]
-      unless eqns[1].getArgs.all (·.getNumArgs == 0) && eqns[2].getNumArgs == 0 do
-        throwErrorAt eqns "IR prototype does not accept termination annotations or where declarations"
-      let alts := eqns[0][0].getArgs
+      -- a decoder recurses structurally by construction: a termination annotation says nothing
+      unless eqns[2].getNumArgs == 0 do
+        throwErrorAt eqns "IR prototype does not accept where declarations"
+      let blk : Block := { members, decoders := #[], params, level }
+      let alts ← Mumi.IndRec.flattenEquations eqns[0][0].getArgs m.ctors.size
+        (fun h => match ctorRef? blk (some i) h with | some (k, ci) => if k == i then some ci else none | none => none)
+        (fun ci n =>
+          let fs := m.ctors[ci]!.fields
+          if n == fs.size then some (fs.map (·.target.isSome))
+          else if n == (fs.filter (!·.implicit)).size then some ((fs.filter (!·.implicit)).map (·.target.isSome))
+          else none)
+        (fun ci => parseTerm ("." ++ m.ctors[ci]!.name.toString))
+        (fun ci => (m.ctors[ci]!.fields.filter (!·.implicit)).size)
       let mut clauses := Array.replicate m.ctors.size Syntax.missing
       for alt in alts do
         unless alt[1].getNumArgs == 1 do throwErrorAt alt "IR equations need one pattern list"

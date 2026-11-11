@@ -526,6 +526,131 @@ private def target? (members : Array Member) (params : Array Binder) (s : Syntax
 partial def mentions (s : Syntax) (ns : Array Name) : Bool :=
   (s.isIdent && ns.contains s.getId) || s.getArgs.any (mentions · ns)
 
+/-- The variables a pattern binds: its plain names that name no constructor. -/
+partial def patternVars (p : Syntax) : CommandElabM (Array Name) := do
+  if p.isIdent then
+    let n := p.getId
+    if n.isAnonymous || !n.isAtomic then return #[]
+    let isCtor ← try
+        let cs ← liftCoreM (realizeGlobalConstWithInfos p)
+        let env ← getEnv
+        pure (cs.any fun c => (env.find? c) matches some (.ctorInfo _))
+      catch _ => pure false
+    return if isCtor then #[] else #[n]
+  if p.isOfKind ``Parser.Term.dotIdent then return #[]
+  match p with
+  | .node _ _ args => return (← args.mapM patternVars).flatten
+  | _ => return #[]
+
+/-- A decoder's equations as the frontends read them: one per constructor, its
+constructor pattern flat.  What a writer may write beyond that is read into it:
+
+* a catch-all (`| _ => r`, or a variable the right side does not use) is the
+  equation of every constructor no earlier one covers;
+* several equations of one constructor, or one with a nested pattern on a field
+  of no carrier type (`| .mk 0 b => …`), are one, whose right side is a `match`
+  on those fields, the equations' patterns in order.
+
+A field of carrier type is read only through decoders, so its pattern is a name
+or `_` throughout; the equations' names for it, and for an index, are made one.
+`resolve` reads a constructor pattern's head, `fieldsAt ci n` says which of `n`
+field patterns of constructor `ci` are at a carrier (`none`: not a count it takes),
+`headOf ci` writes its head, `explicit ci` counts the patterns it takes by
+default.  What does not read is left to the frontend, which says why. -/
+def flattenEquations (alts : Array Syntax) (numCtors : Nat) (resolve : Syntax → Option Nat)
+    (fieldsAt : Nat → Nat → Option (Array Bool)) (headOf : Nat → CommandElabM Syntax)
+    (explicit : Nat → Nat) : CommandElabM (Array Syntax) := do
+  -- each equation: its index patterns, its constructor (`none`: a catch-all), its field patterns, its right side
+  let mut eqs : Array (Array Syntax × Option Nat × Array Syntax × Syntax) := #[]
+  for alt in alts do
+    unless alt[1].getNumArgs == 1 do return alts
+    let pats := alt[1][0].getSepArgs
+    let some last := pats.back? | return alts
+    let idx := pats.pop
+    let catchAll := last.isOfKind ``Parser.Term.hole || (last.isIdent && (resolve last).isNone)
+    if catchAll then
+      if last.isIdent && mentions alt[3] #[last.getId] then
+        throwErrorAt last "A catch-all equation's variable would be the value being decoded, which an IR decoder reads only through its fields: write `_`"
+      eqs := eqs.push (idx, none, #[], alt[3])
+    else
+      let (h, xs) := unapp last
+      let some ci := resolve h | return alts
+      eqs := eqs.push (idx, some ci, xs, alt[3])
+  -- nothing to read: as written
+  let flat (xs : Array Syntax) := xs.all fun x => x.isIdent || x.isOfKind ``Parser.Term.hole
+  if eqs.all (fun (_, ci, xs, _) => ci.isSome && flat xs) &&
+      (List.range numCtors).all (fun c => (eqs.filter (·.2.1 == some c)).size ≤ 1) then
+    return alts
+  let mut out := #[]
+  for ci in [:numCtors] do
+    let group := eqs.filter fun (_, c, _, _) => c.isNone || c == some ci
+    let some (idx0, _, _, _) := group[0]? | continue
+    -- the constructor's patterns: as one of its equations writes them, else its default
+    let n := ((group.find? (·.2.1.isSome)).map (·.2.2.1.size)).getD (explicit ci)
+    let some recs := fieldsAt ci n
+      | throwErrorAt (group.find? (·.2.1.isSome) |>.map (·.2.2.1) |>.bind (·[0]?) |>.getD .missing)
+          "IR equations of one constructor give one pattern per field"
+    let group := group.map fun (idx, c, xs, r) =>
+      (idx, c, if c.isNone then Array.replicate n (mkHole .missing).raw else xs, r)
+    unless group.all (·.2.2.1.size == n) do
+      throwError "IR equations of one constructor give its fields the same number of patterns"
+    unless group.all (·.1.size == idx0.size) do
+      throwError "IR equations of one constructor write the same index patterns"
+    -- one name per index and per field at a carrier; a discriminant per other field
+    let idxName (k : Nat) := mkIdent (Name.mkSimple s!"mumi_ix_{k}")
+    let fieldName (j : Nat) := mkIdent (Name.mkSimple s!"mumi_f_{j}")
+    let mut idxPats := #[]
+    for k in [:idx0.size] do
+      idxPats := idxPats.push <|
+        if group.all (·.1[k]!.isOfKind ``Parser.Term.hole) then (mkHole .missing).raw else (idxName k).raw
+    let mut discrs := #[]
+    for j in [:n] do
+      if recs[j]! then
+        for (_, _, xs, _) in group do
+          unless flat #[xs[j]!] do
+            throwErrorAt xs[j]! "A field of carrier type is read only through decoders: its pattern is a name or `_`"
+      else if !(group.all fun (_, _, xs, _) => flat #[xs[j]!]) then
+        discrs := discrs.push j
+    -- each equation's right side, its names for the indices and the carrier fields made one
+    let mut arms : Array (Array Syntax × Syntax) := #[]
+    for (idx, _, xs, r) in group do
+      let mut pairs : Array (Name × Syntax) := #[]
+      for k in [:idx.size] do
+        if idx[k]!.isIdent then pairs := pairs.push (idx[k]!.getId, idxName k)
+      for j in [:n] do
+        if (recs[j]! || !discrs.contains j) && xs[j]!.isIdent then pairs := pairs.push (xs[j]!.getId, fieldName j)
+      -- a variable a nested pattern binds, under a name of its own: the constructor's field
+      -- may have the one it was written with
+      let mut ps := #[]
+      for j in discrs do
+        let mut p := xs[j]!
+        for v in ← patternVars p do
+          let fresh := mkIdent (Name.mkSimple s!"mumi_p{arms.size}_{v}")
+          pairs := pairs.push (v, fresh)
+          p := subst p #[(v, fresh)]
+        ps := ps.push p
+      arms := arms.push (ps, subst r pairs)
+    let rhs ← if discrs.isEmpty then pure arms[0]!.2 else do
+      let ds : Array Term := discrs.map fun j => ⟨(fieldName j).raw⟩
+      let alts ← arms.mapM fun (ps, r) => do
+        let ps : Array Term := ps.map (⟨·⟩)
+        let r : Term := ⟨r⟩
+        `(Lean.Parser.Term.matchAltExpr| | $ps,* => $r)
+      let ds ← ds.mapM fun d => `(Lean.Parser.Term.matchDiscr| $d:term)
+      let m ← `(match $ds:matchDiscr,* with $alts:matchAlt*)
+      -- a catch-all after the constructor's own equations may cover nothing they leave, as in Lean's
+      -- own `match`, where it is no error: here it is the rest of the block's catch-all
+      if group.any (·.2.1.isNone) && group.any (·.2.1.isSome) then
+        pure (← `(set_option $(mkIdent `match.ignoreUnusedAlts) true in $m)).raw
+      else pure m.raw
+    let fieldPats : Array Term := (Array.range n).map fun j => ⟨(fieldName j).raw⟩
+    let head : Term := ⟨← headOf ci⟩
+    let pat ← if fieldPats.isEmpty then pure head else `($head $fieldPats*)
+    let pats : Array Term := idxPats.map (⟨·⟩) |>.push pat
+    let rhs : Term := ⟨rhs⟩
+    out := out.push (← `(Lean.Parser.Term.matchAltExpr| | $pats,* => $rhs)).raw
+  return out
+
 partial def mentionsPrefix (s : Syntax) (n : Name) : Bool :=
   (s.isIdent && n.isPrefixOf s.getId) || s.getArgs.any (mentionsPrefix · n)
 
@@ -677,9 +802,16 @@ private def readBlock (elems : Array Syntax) : CommandElabM Block := do
       checkTermBinders (globalNames ++ params.map (·.name) ++ args.map (·.name)) result
       unless d[3].isOfKind ``Parser.Command.declValEqns do throwErrorAt d[3] "IR prototype requires equation-style decoder definitions"
       let eqns := d[3][0]
-      unless eqns[1].getArgs.all (·.getNumArgs == 0) && eqns[2].getNumArgs == 0 do
-        throwErrorAt eqns "IR prototype does not accept termination annotations or where declarations"
-      let alts := eqns[0][0].getArgs
+      -- a decoder recurses structurally by construction: a termination annotation says nothing
+      unless eqns[2].getNumArgs == 0 do
+        throwErrorAt eqns "IR prototype does not accept where declarations"
+      let m := members[i]!
+      let ctorOf (h : Syntax) : Option Nat :=
+        let n := if h.isOfKind ``Parser.Term.dotIdent then h[1].getId else h.getId
+        m.ctors.findIdx? (fun c => n == c.name || n == m.name ++ c.name)
+      let alts ← flattenEquations eqns[0][0].getArgs m.ctors.size ctorOf
+        (fun ci n => let fs := m.ctors[ci]!.fields; if n == fs.size then some (fs.map (·.target.isSome)) else none)
+        (fun ci => return (mkIdent (m.name ++ m.ctors[ci]!.name)).raw) (fun ci => m.ctors[ci]!.fields.size)
       let mut clauses := Array.replicate members[i]!.ctors.size Syntax.missing
       for alt in alts do
         unless alt[1].getNumArgs == 1 && alt[1][0].getNumArgs == 1 do throwErrorAt alt "IR equations need one flat constructor pattern"
