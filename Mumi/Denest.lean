@@ -645,9 +645,13 @@ Add the directions of a group of data bridges, with compiled companions if they
 can be built. -/
 private def addDirections (levelParams : List Name) (ds : Array (Name × Expr × Expr))
     (mkImpls : Array Expr → MetaM (Option (Array Expr))) : MetaM Unit := do
-  let decls := ds.map fun (name, type, value) =>
-    Declaration.defnDecl { name, levelParams, type, value, hints := .regular 0, safety := .safe }
-  for d in decls do addDecl d
+  -- each one above what it unfolds to, which the earlier directions may be
+  let mut decls := #[]
+  for (name, type, value) in ds do
+    let hints := ReducibilityHints.regular (getMaxHeight (← getEnv) value + 1)
+    let d := Declaration.defnDecl { name, levelParams, type, value, hints, safety := .safe }
+    addDecl d
+    decls := decls.push d
   -- running over the kernel recursors' proven copies (`Mumi.CompileRecursors`), or else by
   -- companions, unchecked
   for d in decls do try Mumi.compileDeclRunning d catch _ => pure ()

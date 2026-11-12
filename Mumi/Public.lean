@@ -106,7 +106,7 @@ def restate (src dst : Name) (motiveAt : Option (Nat × Name) := none) (simp := 
   if info.isTheorem || (← isProp type) then
     addDecl (.thmDecl { name := dst, levelParams := lps, type, value })
   else
-    addDef dst lps type value (hints := .abbrev) (compile := false)
+    addDef dst lps type value (hints := some .abbrev) (compile := false)
     if reducible then setReducibleAttribute dst
     -- compiled where the original is, so that a use of the restatement runs
     unless isNoncomputable env src do
@@ -366,12 +366,32 @@ private def jointStep? (joints : JointRecs) (e : Expr) : MetaM (Option Expr) := 
       mkLambdaFVars (front ++ fs) (mkAppN ms (fs ++ vals))
     return some (template.beta (args.extract 0 front.size ++ fields)).headBeta
 
-/-- One step of unfolding at the head, at the default transparency. -/
-private def unfoldStep (joints : JointRecs) (e : Expr) : MetaM (Option Expr) := do
-  if let some r ← jointStep? joints e then return some r
+/-- One step of unfolding at the head, at the default transparency; and whether it was a joint
+recursor's step, which the comparisons here may not take themselves. -/
+private def unfoldStep (joints : JointRecs) (e : Expr) : MetaM (Option (Expr × Bool)) := do
+  if let some r ← jointStep? joints e then return some (r, true)
   let e' ← whnfCore e
-  if e' != e then return some e'
-  unfoldDefinition? e
+  if e' != e then return some (e', false)
+  return (← unfoldDefinition? e).map (·, false)
+
+/-- `e`, an eliminator `X.r` at a constructor `c` that has a rule `X.r_c` (a theorem), rewritten
+by that rule: its right side, and the rule there.  What the kernel then checks is the rule, not
+the eliminator's own reduction, which in lower mode is the well-founded recursion's. -/
+private def ruleStep? (e : Expr) : MetaM (Option (Expr × Expr)) := do
+  let .const n _ := e.getAppFn | return none
+  unless n.isStr do return none
+  let some major := e.getAppArgs.back? | return none
+  let .const c _ := (← whnfR major).getAppFn | return none
+  unless c.isStr do return none
+  let rule := Name.mkStr n.getPrefix (n.getString! ++ "_" ++ c.getString!)
+  let some (.thmInfo _) := (← getEnv).find? rule | return none
+  let prf ← mkConstWithFreshMVarLevels rule
+  let (ms, _, ty) ← forallMetaTelescope (← inferType prf)
+  let some (_, l, r) := ty.eq? | return none
+  unless ← withReducible (isDefEq l e) do return none
+  let prf ← instantiateMVars (mkAppN prf ms)
+  if prf.hasExprMVar then return none
+  return some ((← instantiateMVars r).headBeta, prf)
 
 /-- What the cast `a` casts, and a proof that `a` and it are `HEq`. -/
 private partial def castOf? (a : Expr) (fuel : Nat := 4) : MetaM (Option (Expr × Expr)) := do
@@ -400,7 +420,8 @@ private partial def castOf? (a : Expr) (fuel : Nat := 4) : MetaM (Option (Expr �
 `HEq a b`, for two terms equal up to casts and round trips through the copies
 whose `toOrig_ofOrig` lemmas are `trips`. -/
 partial def heqUpToTrips (trips : Array Name) (joints : JointRecs) (used : IO.Ref Bool) (a b : Expr)
-    (fuel : Nat := 40) : MetaM Expr := do
+    (fuel : Nat := 40) (fullFailed : Bool := false) : MetaM Expr := do
+  let recur := fun a b fuel (ff : Bool) => heqUpToTrips trips joints used a b fuel ff
   let heqUpToTrips := fun a b fuel => heqUpToTrips trips joints used a b fuel
   if fuel == 0 then
     throwError "the two sides do not meet:{indentExpr a}\nand{indentExpr b}"
@@ -491,10 +512,35 @@ partial def heqUpToTrips (trips : Array Name) (joints : JointRecs) (used : IO.Re
     | _ => false).isSome
   let full : MetaM Bool := do
     return (← isDefEq (← inferType a) (← inferType b)) && (← isDefEq a b)
-  if !(mentions a || mentions b) && (← full) then return ← mkHEqRefl a
-  if let some a' ← unfoldStep joints a then return ← heqUpToTrips a' b fuel
-  if let some b' ← unfoldStep joints b then return ← heqUpToTrips a b' fuel
-  if ← full then return ← mkHEqRefl a
+  -- a full comparison that failed fails again after an unfolding (one the comparison could take
+  -- itself), and in lower mode costs the whole recursion's unfolding each time
+  -- an eliminator at a constructor, as far as the heads unfold to one, by its rule: before a
+  -- full comparison, which would reduce it
+  let ruleAhead? (e : Expr) : MetaM (Option (Expr × Expr)) := do
+    let mut e := e
+    for _ in [:8] do
+      if let some r ← ruleStep? e then return some r
+      let some (e', joint) ← unfoldStep joints e | return none
+      if joint then return none
+      e := e'
+    return none
+  -- a rule is a lemma the statement then needs, as a round trip is: it may not be `rfl`
+  if let some (r, h) ← ruleAhead? a then
+    used.set true
+    return ← mkHEqTrans (← mkHEqOfEq h) (← recur r b fuel fullFailed)
+  if let some (r, h) ← ruleAhead? b then
+    used.set true
+    return ← mkHEqTrans (← recur a r fuel fullFailed) (← mkHEqSymm (← mkHEqOfEq h))
+  let mut fullFailed := fullFailed
+  if !fullFailed && !(mentions a || mentions b) then
+    if ← full then return ← mkHEqRefl a
+    fullFailed := true
+  if let some (a', joint) ← unfoldStep joints a then
+    return ← recur a' b fuel (fullFailed && !joint)
+  if let some (b', joint) ← unfoldStep joints b then
+    return ← recur a b' fuel (fullFailed && !joint)
+  if !fullFailed then
+    if ← full then return ← mkHEqRefl a
   throwError "the two sides do not meet:{indentExpr a}\nand{indentExpr b}"
 
 /-- `base`'s rule at the minor premise `c`: `X.rec_c`, `X.rec_1_c`, `X.casesOn_c`. -/
@@ -595,11 +641,14 @@ def addTripRules (numParams : Nat) (trips : Array Name) (recs cases : Array Name
       let minors ← (xs.extract (numParams + 1) xs.size).filterM fun x => do
         forallTelescope (← inferType x) fun _ c => pure (c.getAppFn == motive)
       for m in minors do
-        -- named for the constructor the minor premise concludes at, whatever the minor's own name
+        -- named for the minor premise, as the writer named it; an internal minor's (`_ir_…`) for the
+        -- constructor it concludes at
+        let own ← m.fvarId!.getUserName
         let ctorOf ← forallTelescope (← inferType m) fun _ c => do
           let some e := c.getAppArgs.back? | return none
           return e.getAppFn.constName?.map (Name.mkSimple ·.getString!)
-        let name := ruleNameOf cs ((ctorOf).getD (← m.fvarId!.getUserName))
+        let internal := own.eraseMacroScopes.toString.startsWith "_ir_"
+        let name := ruleNameOf cs (if internal then ctorOf.getD own else own)
         forallTelescope (← inferType m) fun fields c => do
           -- the case split at the constructor: its indices and major read off
           -- the minor's conclusion
@@ -663,7 +712,7 @@ def addPublicAliases (members : Array Name) : MetaM Unit := do
     let ii ← getConstInfoInduct (aliasIndName m)
     let us := ii.levelParams.map Level.param
     unless (← getEnv).contains m do
-      addDef m ii.levelParams ii.type (mkConst ii.name us) .abbrev
+      addDef m ii.levelParams ii.type (mkConst ii.name us) (some .abbrev)
       setReducibleAttribute m
   for m in members do
     let ii ← getConstInfoInduct (aliasIndName m)
@@ -672,7 +721,7 @@ def addPublicAliases (members : Array Name) : MetaM Unit := do
       if (← getEnv).contains pub then continue
       let ci ← getConstInfo c
       addDef pub ci.levelParams (← publicize ci.type) (mkConst c (ci.levelParams.map Level.param))
-        .abbrev
+        (some .abbrev)
       setReducibleAttribute pub
       matchPattern.add pub .missing .global
 
@@ -1085,7 +1134,7 @@ partial def publishOverOriginals (written : Array Name) : MetaM Unit := do
           withLocalDecl n bi d fun y => build (b.instantiate1 y) (news.push y) (args.push y)
       | body => return (← mkForallFVars news body, ← mkLambdaFVars news (mkAppN (mkConst c us) args))
     let (type, value) ← build ci.type #[] #[]
-    addDef pub ci.levelParams (← publicize type) value .abbrev
+    addDef pub ci.levelParams (← publicize type) value (some .abbrev)
     setReducibleAttribute pub
   -- the recursions, the members' and then the copies' in the lowering's order
   let mut lps : List Name := []

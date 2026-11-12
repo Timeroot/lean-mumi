@@ -278,27 +278,34 @@ def addRules (cases : Bool) (src dst : Name) (recs : Array Name) : TermElabM Uni
     if (← getEnv).contains name then continue
     let type ← instantiateMVars type
     let env ← getEnv
-    try
+    let byRfl : TermElabM Unit := do
       Lean.Elab.MultiuniverseInductive.addDeclNow <| .thmDecl
         { name, levelParams := info.levelParams, type, value := ← instantiateMVars value }
-    catch _ =>
-      setEnv env
-      -- through the unpromoted rule, `dst` unfolded: what is left is `Eq.rec` at `rfl`
-      let srcRule := ruleName src c
-      unless env.contains srcRule do
-        trace[Mumi] "no rule `{name}`: not by `rfl`, and no `{srcRule}`"
-        continue
+    -- through the unpromoted rule, `dst` unfolded: what is left is `Eq.rec` at `rfl`
+    let srcRule := ruleName src c
+    let byRule : TermElabM Unit := do
+      let g ← mkFreshExprSyntheticOpaqueMVar type
+      let tac ← `(tactic| (intros; simp only [$(mkIdent dst):ident]; rw [$(mkIdent srcRule):ident]))
+      let rest ← Lean.Elab.Tactic.run g.mvarId! (Lean.Elab.Tactic.evalTactic tac)
+      for r in rest do r.refl
+      Lean.Elab.MultiuniverseInductive.addDeclNow <| .thmDecl
+        { name, levelParams := info.levelParams, type, value := ← instantiateMVars g }
+    -- the unpromoted rule first where there is one: a rule that is not `rfl` there is not here
+    -- either, and the kernel takes long to find that out (in lower mode, the whole recursion)
+    let attempts := if env.contains srcRule then #[byRule, byRfl] else #[byRfl]
+    let mut done := false
+    let mut err : MessageData := m!"not by `rfl`, and no `{srcRule}`"
+    for act in attempts do
       try
-        let g ← mkFreshExprSyntheticOpaqueMVar type
-        let tac ← `(tactic| (intros; simp only [$(mkIdent dst):ident]; rw [$(mkIdent srcRule):ident]))
-        let rest ← Lean.Elab.Tactic.run g.mvarId! (Lean.Elab.Tactic.evalTactic tac)
-        for r in rest do r.refl
-        Lean.Elab.MultiuniverseInductive.addDeclNow <| .thmDecl
-          { name, levelParams := info.levelParams, type, value := ← instantiateMVars g }
+        act
+        done := true
+        break
       catch e =>
         setEnv env
-        trace[Mumi] "no rule `{name}`: {e.toMessageData}"
-        continue
+        err := e.toMessageData
+    unless done do
+      trace[Mumi] "no rule `{name}`: {err}"
+      continue
     simpAttr.add name default .global
 
 /-- Restate the eliminators of a block with its first `p` indices promoted to parameters: each

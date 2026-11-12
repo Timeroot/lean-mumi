@@ -6623,7 +6623,7 @@ def emitSub (b : Block) (i : Nat) : MetaM Unit := do
           [(0, n ++ `val, pre, true), (1, n ++ `property, mkApp wf (b.sVal i ps t), false)] do
         addDef name b.us (implicitPrefix ps.size (← mkForallFVars (ps.push t) ty))
           (implicitPrefix ps.size (← mkLambdaFVars (ps.push t) (.proj n j t)))
-          (hints := .abbrev) (compile := compile)
+          (hints := some .abbrev) (compile := compile)
         setReducibleAttribute name
         modifyEnv (addProjectionFnInfo · name (n ++ `mk) ps.size j false)
     -- the wrapper is a one-constructor inductive whose two definitions really

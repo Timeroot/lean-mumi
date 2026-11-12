@@ -533,7 +533,7 @@ private def Ctx.add (c : Ctx) (name : Name) (type value : Expr) (thm : Bool) : M
   let type ← mkForallFVars c.pre type
   let value ← mkLambdaFVars c.pre value
   if thm then addDecl (.thmDecl { name, levelParams := c.lps, type, value })
-  else addDef name c.lps type value (hints := .abbrev)
+  else addDef name c.lps type value (hints := some .abbrev)
 
 /-- One recursion of the data, over `scope`, at motives `mots` and with a minor
 premise at each constructor built by `minor` from the member, the constructor,
@@ -1442,7 +1442,7 @@ def statementsOverNesting (np : Nat) (targets : Array Target) (base : Name) : Me
     let addAlias (name : Name) (type value : Expr) (prf : Bool) : MetaM Unit := do
       if prf then addDecl (.thmDecl { name, levelParams := lps, type, value })
       else
-        addDef name lps type value (hints := .abbrev)
+        addDef name lps type value (hints := some .abbrev)
         setReducibleAttribute name
     -- the aliases, each after those it names: one statement may need another's constructor
     let mut pending : Array (Name × Expr × Expr × Bool) := #[]

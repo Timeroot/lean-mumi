@@ -715,7 +715,7 @@ def addMajorFirst (numParams : Nat) (mem src dst : Name) : MetaM Unit := do
           annotate (fun i nm bi => (if i == numParams then n else nm, bi)) type else type
       | none => type
     return (type, ← mkLambdaFVars vs (mkAppN (mkConst src us) xs))
-  addDef dst info.levelParams type value (hints := .abbrev)
+  addDef dst info.levelParams type value (hints := some .abbrev)
   setReducibleAttribute dst
   modifyEnv fun env => addProtected env dst
 
@@ -1162,7 +1162,7 @@ def addNoConfusion (mem : Name) : TermElabM Unit := do
         #[p, view bs t, view bs' t']
       let value ← mkCond (← mkBeqIdx mem t t') core p
       addDef dType lps (annotate (shape major) (← mkForallFVars xs (mkSort (.param w))))
-        (← mkLambdaFVars xs value) (hints := .abbrev) (compile := false)
+        (← mkLambdaFVars xs value) (hints := some .abbrev) (compile := false)
       setReducibleAttribute dType
       modifyEnv fun env => addProtected env dType
     if (← getEnv).contains dConf then return
@@ -1202,7 +1202,7 @@ def addNoConfusion (mem : Name) : TermElabM Unit := do
       addDef dConf lps
         (annotate (shape (· ≥ xs.size)) (← mkForallFVars all goal))
         (← mkLambdaFVars all (← mkAppOptM `Mumi.condOfEq #[none, p, none, none, idxProof, core]))
-        (hints := .abbrev) (compile := false)
+        (hints := some .abbrev) (compile := false)
       setReducibleAttribute dConf
       modifyEnv fun env => addProtected env dConf
 
@@ -1236,7 +1236,7 @@ def addNoConfusionByIdx (numParams : Nat) (mem : Name) : TermElabM Unit := do
       (nm, (inferredBut keep i nm bi).2)
     addDef dType lps (annotate (implicitBut fun i => i == 0 || i == ps.size + is₁.size + 1 || i == xs.size - 1)
         (← mkForallFVars xs (mkSort (.param w))))
-      (← mkLambdaFVars xs value) (hints := .abbrev) (compile := false)
+      (← mkLambdaFVars xs value) (hints := some .abbrev) (compile := false)
     setReducibleAttribute dType
     modifyEnv fun env => addProtected env dType
     let goal := mkAppN (mkConst dType (lps.map mkLevelParam)) xs
@@ -1260,7 +1260,7 @@ def addNoConfusionByIdx (numParams : Nat) (mem : Name) : TermElabM Unit := do
       addDef dConf lps
         (annotate (implicitBut (· ≥ xs.size)) (← mkForallFVars all goal))
         (← mkLambdaFVars all (← mkAppOptM `Mumi.condOfEq #[none, p, none, none, idxProof, inner]))
-        (hints := .abbrev) (compile := false)
+        (hints := some .abbrev) (compile := false)
       setReducibleAttribute dConf
       modifyEnv fun env => addProtected env dConf
 
@@ -1312,25 +1312,37 @@ def addViewRulesByRfl (mem : Name) (ctors : Array Name) : MetaM Unit := do
         let rhs := mkAppN (mkConst (c.replacePrefix mem (viewName mem)) us) xs
         let goal ← mkEq lhs rhs
         let env ← getEnv
-        try
+        let byRfl : MetaM Unit := do
           addDeclNow <| .thmDecl {
             name, levelParams := ci.levelParams
             type := ← mkForallFVars xs goal
             value := ← mkLambdaFVars xs (← mkEqRefl lhs) }
-        catch e =>
-          setEnv env
-          -- a view through a case split that computes at `c` only by its rule `casesOn_c`
-          -- (one restated over promoted indices, read through copies): that rule, at the view
-          let rule := Name.mkStr mem s!"casesOn_{c.getString!}"
-          unless env.contains rule do throw e
+        -- a view through a case split that computes at `c` only by its rule `casesOn_c`
+        -- (one restated over promoted indices, read through copies): that rule, at the view
+        let rule := Name.mkStr mem s!"casesOn_{c.getString!}"
+        let byRule : MetaM Unit := do
           let ri ← getConstInfo rule
           let prf := mkConst rule (← ri.levelParams.mapM fun _ => mkFreshLevelMVar)
           let (ms, _, rty) ← forallMetaTelescope (← inferType prf)
-          unless ← isDefEq rty goal do throw e
+          -- the rule's left side against the view's own case split first, so that its motive is
+          -- the view's (not a constant one `Eq`'s type would give), and the kernel need not
+          -- reduce two different case splits to compare them
+          if let some (_, l, _) := rty.eq? then
+            if let some body ← unfoldDefinition? lhs then
+              discard <| isDefEq l body.headBeta
+          unless ← isDefEq rty goal do throwError "`{rule}` is not at `{mem}.view`"
           let value ← instantiateMVars (← mkLambdaFVars xs (← mkExpectedTypeHint (mkAppN prf ms) goal))
-          if value.hasMVar then throw e
+          if value.hasMVar then throwError "`{rule}` at `{mem}.view` leaves holes"
           addDeclNow <| .thmDecl {
             name, levelParams := ci.levelParams, type := ← mkForallFVars xs goal, value }
+        -- the rule first where there is one: where it is not `rfl`, the kernel takes long to
+        -- find that out of the view (in lower mode, the whole recursion)
+        if env.contains rule then
+          try byRule
+          catch _ =>
+            setEnv env
+            byRfl
+        else byRfl
       simpAttr.add name default .global
 
 /-- What a block with no pre-terms gets of what `addViews` gives the others: `X.ctorIdx`

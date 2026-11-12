@@ -504,9 +504,13 @@ def ctorTypeAt (ctor : Name) (lvls : List Level) (params : Array Expr) : MetaM E
   let cinfo ← getConstInfo ctor
   instantiateForall (cinfo.type.instantiateLevelParams cinfo.levelParams lvls) params
 
-/-- Add a plain safe definition and hand it to the code generator. -/
+/-- Add a plain safe definition and hand it to the code generator.  Its height is by default
+one above the highest it unfolds to, as Lean's own: the kernel unfolds the higher of two
+definitions first, and one put lower than what it is defined by has the kernel unfold that
+instead -- for a case split in lower mode, the whole well-founded recursion. -/
 def addDef (name : Name) (levelParams : List Name) (type value : Expr)
-    (hints : ReducibilityHints := .regular 0) (compile := true) : MetaM Unit := do
+    (hints : Option ReducibilityHints := none) (compile := true) : MetaM Unit := do
+  let hints := hints.getD (.regular (getMaxHeight (← getEnv) value + 1))
   let decl := Declaration.defnDecl { name, levelParams, type, value, hints, safety := .safe }
   addDecl decl
   if compile then
@@ -727,13 +731,13 @@ def addAliasedInds (levelParams : List Name) (numParams : Nat) (indTypes : Array
   let matchPattern ← ofExcept <| getAttributeImpl (← getEnv) `match_pattern
   -- every type before any constructor, whose type may name a sibling
   for t in indTypes do
-    addDef t.name levelParams t.type (mkConst (aliasIndName t.name) us) .abbrev
+    addDef t.name levelParams t.type (mkConst (aliasIndName t.name) us) (some .abbrev)
     setReducibleAttribute t.name
   for t in indTypes do
     for c in t.ctors do
       if holdCtor c.name then continue
       addDef c.name levelParams c.type
-        (mkConst (reroot t.name (aliasIndName t.name) c.name) us) .abbrev
+        (mkConst (reroot t.name (aliasIndName t.name) c.name) us) (some .abbrev)
       setReducibleAttribute c.name
       matchPattern.add c.name .missing .global
 
@@ -1217,7 +1221,7 @@ private def emitPropAliases (b : Block) : MetaM Unit := do
   for i in *...b.size do
     let m := b.members[i]!
     if m.isProp then
-      addDef m.name b.levelParams m.type (mkConst (b.realName i) b.ownLevels) .abbrev
+      addDef m.name b.levelParams m.type (mkConst (b.realName i) b.ownLevels) (some .abbrev)
       setReducibleAttribute m.name
 
 /-- One SCC of the data-only dependency graph, declared under the users' own names. -/

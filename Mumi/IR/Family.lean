@@ -4690,7 +4690,7 @@ private partial def publishHeldProps (b : Block) (dn : Denested) (ns : Name) (fi
       let (type, value) ← overOrig info.type #[] #[] fun news args concl => do
         return (← mkForallFVars news concl,
           ← mkLambdaFVars news (mkAppN (mkConst raw (info.levelParams.map mkLevelParam)) args))
-      Lean.Elab.MultiuniverseInductive.addDef (ns ++ d) info.levelParams type value (compile := false) (hints := .abbrev)
+      Lean.Elab.MultiuniverseInductive.addDef (ns ++ d) info.levelParams type value (compile := false) (hints := some .abbrev)
       setReducibleAttribute (ns ++ d)
       -- the block's, so that its eliminators name their universes as Lean's do
       blockConsts.modify (·.insert (ns ++ d))
@@ -4708,7 +4708,7 @@ private partial def publishHeldProps (b : Block) (dn : Denested) (ns : Name) (fi
         else
           -- a data constructor is the copy's at `ofOrig`, unfolding to it
           Lean.Elab.MultiuniverseInductive.addDef (ns ++ d ++ c.name) ci.levelParams type value
-            (hints := .abbrev)
+            (hints := some .abbrev)
           setReducibleAttribute (ns ++ d ++ c.name)
 
 open Lean.Meta in
