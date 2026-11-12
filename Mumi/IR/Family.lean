@@ -357,7 +357,9 @@ private def forallS (bs : Array Binder) (body : String) : CommandElabM String :=
   if bs.isEmpty then return body
   return par ("∀ " ++ join (← bs.mapM fieldDecl) ++ ", " ++ body)
 private def applyDomain (f : String) (bs : Array Binder) :=
-  if bs.isEmpty then f else app f (bs.map (pname ∘ Binder.name))
+  -- a binder written implicit is passed by its name, which any term of the type takes
+  if bs.isEmpty then f else app f (bs.map fun x =>
+    if x.info == .default then pname x.name else "(" ++ x.name.toString ++ " := " ++ pname x.name ++ ")")
 private def untypedLambda (xs : Array String) (body : String) : String :=
   if xs.isEmpty then body else par ("fun " ++ join xs ++ " => " ++ body)
 
@@ -781,14 +783,14 @@ private def readBlock (elems : Array Syntax) : CommandElabM Block := do
           if domain.any (fun x => mentions x.type names) && target.isSome then
             throwErrorAt f.type "IR recursive argument domains cannot contain the carriers themselves"
           let mut renamed := #[]
-          let mut pairs := #[]
+          let mut pairs : Array (Name × Syntax) := #[]
           let fresh := domainNames (domain.map (·.name))
             (globalNames ++ params.map (·.name) ++ fieldNames ++ m.indices.map (·.name) ++
               (identsOf f.type).filter fun n => !(domain.map (·.name)).contains n)
           for k in [:domain.size] do
             let x := domain[k]!
             let name := fresh[k]!
-            renamed := renamed.push { name, type := subst x.type pairs : Binder }
+            renamed := renamed.push { x with name, type := subst x.type pairs }
             pairs := pairs.push (x.name, mkIdent name)
           let target := target.map fun (k, args) => (k, args.map (subst · pairs))
           return { name := f.name, type := f.type, target, domain := if target.isSome then renamed else #[], info := f.info : Field }
@@ -2415,8 +2417,9 @@ private def packedValue (dom : Array Binder) : String := Id.run do
 private def unpacked (dom : Array Binder) (p : String) : Array String := Id.run do
   let mut t := p ++ ".down"
   let mut out := #[]
-  for _ in dom do
-    out := out.push (t ++ ".1")
+  -- a binder written implicit is passed by its name: what is applied binds it so
+  for x in dom do
+    out := out.push (if x.info == .default then t ++ ".1" else "(" ++ x.name.toString ++ " := " ++ t ++ ".1)")
     t := t ++ ".2"
   return out
 private def tuple (tag : String) (values : Array String) : String := Id.run do
@@ -2777,7 +2780,8 @@ private def emitContinuations (b : Block) (g : Nat) : CommandElabM Unit := do
 where
   /-- A lambda over the binders, or the body when there are none, applied by the caller. -/
   lambda' (bs : Array Binder) (body : String) : String :=
-    if bs.isEmpty then body else par ("fun " ++ join (bs.map fun x => x.name.toString) ++ " => " ++ body)
+    if bs.isEmpty then body else par ("fun " ++ join (bs.map fun x =>
+      if x.info == .default then x.name.toString else "{" ++ x.name.toString ++ "}") ++ " => " ++ body)
 
 private def emitLowerSorts (b : Block) (g : Nat) : CommandElabM Unit := do
   let ps ← paramsDecl b
@@ -3434,7 +3438,8 @@ private def emitSteps (b : Block) (g : Nat) : CommandElabM Unit := do
 where
   /-- A lambda over the binders' names alone. -/
   lambdaN (bs : Array Binder) (body : String) : String :=
-    if bs.isEmpty then body else par ("fun " ++ join (bs.map fun x => x.name.toString) ++ " => " ++ body)
+    if bs.isEmpty then body else par ("fun " ++ join (bs.map fun x =>
+      if x.info == .default then x.name.toString else "{" ++ x.name.toString ++ "}") ++ " => " ++ body)
   /-- The arguments the motive at carrier `j` takes at public index terms:
   `.val` and `.property` of an index of carrier type, the value of a plain one. -/
   motiveArgsAt (b : Block) (j : Nat) (args : Array Syntax) : CommandElabM (Array String) := do
@@ -5956,7 +5961,9 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
         else if copies.contains y && y > x then
           let iy := (copyField g).get!
           let ga ← fArgs g
-          args := args.push (at_ (copyName iy ++ ".ofOrig") (ga ++ #[at_ (copyName iy ++ ".toOrig") (ga ++ #[g.name.toString])]))
+          -- under the field's binders, if it has any
+          args := args.push (← lambda g.domain (at_ (copyName iy ++ ".ofOrig")
+            (ga ++ #[at_ (copyName iy ++ ".toOrig") (ga ++ #[applyDomain g.name.toString g.domain])])))
         else args := args.push g.name.toString
       let fam := "(fun _ir_y => " ++ app motiveName (result ++ #[ctorApp b j ci args]) ++ ")"
       v := "(cast (congrArg " ++ fam ++ " " ++ (← across ".ofOrig_toOrig" i' f) ++ ") " ++ v ++ ")"

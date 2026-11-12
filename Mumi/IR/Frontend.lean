@@ -853,7 +853,9 @@ private def forallS (bs : Array Binder) (body : String) : CommandElabM String :=
   if bs.isEmpty then return body
   return par ("∀ " ++ join (← bs.mapM fieldDecl) ++ ", " ++ body)
 private def applyDomain (f : String) (bs : Array Binder) :=
-  if bs.isEmpty then f else app f (bs.map (pname ∘ Binder.name))
+  -- a binder written implicit is passed by its name, which any term of the type takes
+  if bs.isEmpty then f else app f (bs.map fun x =>
+    if x.info == .default then pname x.name else "(" ++ x.name.toString ++ " := " ++ pname x.name ++ ")")
 
 -- A semantic occurrence is permitted only at an earlier recursive field.
 private partial def semantic (b : Block) (sources : Array (Name × String)) (s : Syntax) : CommandElabM Syntax := do

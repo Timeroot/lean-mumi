@@ -259,3 +259,74 @@ def Els : List U → Type
 end
 example (n : Nat) (f : Fin n → List U) : El (.many n f) = ((i : Fin n) → Els (f i)) := by simp
 end BindersDec
+
+-- several binders, a dependent one and an implicit proof, and fields in any order around
+-- such a field and another container under binders
+namespace BindersTwo
+mumi_spec (simp := [U.rec_many, U.casesOn_many]) (xfail := [axioms])
+mutual
+inductive U : Type where
+  | nat : U
+  | many (f : Nat → Bool → List U) : U
+def El : U → Type
+  | .nat => Nat
+  | .many f => Unit
+end
+end BindersTwo
+
+namespace BindersDep
+mumi_spec (simp := [U.rec_many, U.casesOn_many]) (xfail := [axioms])
+mutual
+inductive U : Type where
+  | nat : U
+  | many (f : (x : Nat) → {h : x > 0} → List U) : U
+def El : U → Type
+  | .nat => Nat
+  | .many f => Unit
+end
+
+/-- info: BindersDep.U.many (f : (x : Nat) → {h : x > 0} → List U) : U -/
+#guard_msgs in
+#check U.many
+end BindersDep
+
+namespace BindersMixed
+mumi_spec (simp := [U.rec_many, U.casesOn_many]) (xfail := [axioms])
+mutual
+inductive U : Type where
+  | nat : U
+  | many (n : Nat) (f : Fin n → List U) (a : U) (g : Bool → Option U) : U
+def El : U → Type
+  | .nat => Nat
+  | .many n f a g => (i : Fin n) → Els (f i) × El a
+def Els : List U → Type
+  | [] => Unit
+  | a :: as => El a × Els as
+end
+end BindersMixed
+
+namespace BindersTwoL
+set_option mumi.mahlo true
+mumi_spec (simp := [U.rec_many, U.casesOn_many])
+mutual
+inductive U : Type where
+  | nat : U
+  | many (f : Nat → Bool → List U) : U
+def El : U → Type
+  | .nat => Nat
+  | .many f => Unit
+end
+end BindersTwoL
+
+namespace BindersDepL
+set_option mumi.mahlo true
+mumi_spec (simp := [U.rec_many, U.casesOn_many])
+mutual
+inductive U : Type where
+  | nat : U
+  | many (f : (x : Nat) → {h : x > 0} → List U) : U
+def El : U → Type
+  | .nat => Nat
+  | .many f => Unit
+end
+end BindersDepL

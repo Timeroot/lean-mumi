@@ -139,3 +139,30 @@ theorem Tm.t {Γ : Ctx} {A : Ty Γ} (t : Tm Γ A) : True := by
   | app f x ihf ihx => trivial
 
 end FieldsLower
+
+-- a recursive field's own binder written implicit is passed by name wherever the encoding
+-- applies the field (`b x (h := h)`), as the writer's type has it
+namespace ImplicitDomain
+mumi_spec
+mutual
+inductive U : Type where
+  | nat : U
+  | pi (b : (x : Nat) → {h : x > 0} → U) : U
+def El : U → Type
+  | .nat => Nat
+  | .pi b => Unit
+end
+end ImplicitDomain
+
+namespace ImplicitDomainLower
+set_option mumi.mahlo true
+mumi_spec
+mutual
+inductive U : Type where
+  | nat : U
+  | pi (b : (x : Nat) → {h : x > 0} → U) : U
+def El : U → Type
+  | .nat => Nat
+  | .pi b => Unit
+end
+end ImplicitDomainLower
