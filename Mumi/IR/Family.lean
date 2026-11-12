@@ -225,8 +225,9 @@ initialize nestedPrefix : IO.Ref String ← IO.mkRef ""
 
 /-- Blocks whose eliminators were declared under `_ir_unpromoted_` names, to be restated with
 their first indices as parameters (`Mumi.IR.Promote`): the members, the number of parameters,
-the number of indices promoted. -/
-initialize promotions : IO.Ref (Array (Array Name × Nat × Nat)) ← IO.mkRef #[]
+the number of indices promoted.  Each eliminator is `(unpromoted, public, case split?)`; the
+recursors are listed in their motives' order. -/
+initialize promotions : IO.Ref (Array (Array (Name × Name × Bool) × Array Name × Nat × Nat)) ← IO.mkRef #[]
 
 /-- Whether a block of inductives alone is this encoding's too: one whose well-formedness has to be
 one `mutual` with its proofs, which only this encoding has it as (`Mumi.IndInd`'s routing says when). -/
@@ -3931,6 +3932,11 @@ private def promotable (b : Block) : CommandElabM Nat := do
     k := k + 1
   return k
 
+/-- Whether a denested block's eliminators are restated over promoted indices: not yet, as the
+facts read off them after (the `casesOn` rules over the copies, the view, the measure,
+injectivity) do not take the promoted shape. -/
+private def promoteNested : Bool := false
+
 def elaborate (elems : Array Syntax) : CommandElabM Unit := do
   let b ← readBlock elems
   let b := { b with elimPrefix := ← nestedPrefix.get }
@@ -3947,7 +3953,10 @@ def elaborate (elems : Array Syntax) : CommandElabM Unit := do
     let p ← promotable b
     if p == 0 then pure b else
     let ns ← getCurrNamespace
-    promotions.modify (·.push (b.members.map (ns ++ ·.name), b.params.size, p))
+    let mems := b.members.map (ns ++ ·.name)
+    let elims := mems.map (fun m => (m ++ `_ir_unpromoted_rec, m ++ `rec, false)) ++
+      mems.map (fun m => (m ++ `_ir_unpromoted_casesOn, m ++ `casesOn, true))
+    promotions.modify (·.push (elims, mems.map (· ++ `rec), b.params.size, p))
     pure { b with elimPrefix := "_ir_unpromoted_" }
   if mumi.mahlo.get (← getOptions) && !b.atWritten then
     elaborateLower { b with lower := true } order
@@ -5446,9 +5455,28 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
   -- with a `Prop` member these are the recursion over the data, which the block's own is built
   -- out of (`publishNestedJoint`)
   let hasProp := b.members.any (·.prop)
+  -- indices Lean promotes: the eliminators under `_ir_unpromoted_` names, restated over the
+  -- promoted ones afterwards (`Mumi.IR.Promote`); not yet where a member is held at a nesting
+  let held := (List.range b.members.size).any fun k => !(heldAt k).isEmpty
+  -- (off for now: past the eliminators, the `casesOn` rules over the copies, the view, the
+  -- measure and injectivity are read off the public `casesOn` and `rec`, and none takes the
+  -- promoted shape yet; `Mumi.IR.Promote` itself restates a nested block's `rec`, `rec_k` and
+  -- `casesOn`)
+  let p ← if !promoteNested || hasProp || held || !dn.heldProps.isEmpty then pure 0 else promotable b
+  let up := if p > 0 then "_ir_unpromoted_" else ""
   let recOf (k : Nat) : String := match copyOf k with
-    | some i => first ++ (if hasProp then "._data_rec_" else ".rec_") ++ toString (i + 1)
-    | none => ((heldName k).getD b.members[k]!.name).toString ++ (if hasProp then "._data_rec" else ".rec")
+    | some i => first ++ (if hasProp then "._data_rec_" else "." ++ up ++ "rec_") ++ toString (i + 1)
+    | none => ((heldName k).getD b.members[k]!.name).toString ++ (if hasProp then "._data_rec" else "." ++ up ++ "rec")
+  if p > 0 then
+    let ns ← getCurrNamespace
+    let written := (List.range b.members.size).toArray.filter fun k => (copyOf k).isNone
+    let mems := written.map fun k => ns ++ b.members[k]!.name
+    let nests := (List.range dn.nestings.size).toArray.map fun i =>
+      (ns ++ (first ++ "._ir_unpromoted_rec_" ++ toString (i + 1)).toName, ns ++ (first ++ ".rec_" ++ toString (i + 1)).toName)
+    let elims := mems.map (fun m => (m ++ `_ir_unpromoted_rec, m ++ `rec, false)) ++
+      nests.map (fun (s, d) => (s, d, false)) ++
+      mems.map (fun m => (m ++ `_ir_unpromoted_casesOn, m ++ `casesOn, true))
+    promotions.modify (·.push (elims, mems.map (· ++ `rec) ++ nests.map (·.2), b.params.size, p))
   let copyName (i : Nat) := dn.nestings[i]!.copy.toString
   let orig (i : Nat) := par dn.nestings[i]!.orig
   -- the original at the copy's index arguments `as`, `List (V m)`
@@ -6064,7 +6092,8 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
         (← pubArity b k (implicit := true)) ++ " (_ir_self : " ++ typeAt b k idx ++ ") " ++ join cminors ++ " : " ++
         app "motive" (idx ++ #["_ir_self"]))) ++ " := " ++ body))
       continue
-    emitDef "@[elab_as_elim, cases_eliminator] " (renameMotive (motive b k) (m.name.toString ++ ".casesOn " ++ pubPs ++ " " ++ mot ++ " " ++
+    emitDef (if up.isEmpty then "@[elab_as_elim, cases_eliminator] " else "@[elab_as_elim] ")
+      (renameMotive (motive b k) (m.name.toString ++ "." ++ up ++ "casesOn " ++ pubPs ++ " " ++ mot ++ " " ++
       (← pubArity b k (implicit := true)) ++ " (_ir_self : " ++ typeAt b k idx ++ ") " ++ join cminors ++ " : " ++
       app "motive" (idx ++ #["_ir_self"]) ++ " := " ++
       app ("@" ++ elimName b m "casesOn") (pa ++ #["motive"] ++ idx ++ #["_ir_self"] ++ cargs)))

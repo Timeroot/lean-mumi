@@ -58,9 +58,9 @@ namespace Mumi
 declared as definitions, read back through each member's `casesOn`. -/
 meta def publishIRInjs (elems : Array Syntax) : CommandElabM Unit := do
   -- indices Lean would promote to parameters: the eliminators restated so
-  for (members, np, p) in ← IndRec.Family.promotions.modifyGet (·, #[]) do
-    try liftTermElabM <| IR.Promote.promoteBlock members np p
-    catch e => logError m!"could not restate the eliminators of {members} with {p} promoted indices: {e.toMessageData}"
+  for (elims, recs, np, p) in ← IndRec.Family.promotions.modifyGet (·, #[]) do
+    try liftTermElabM <| IR.Promote.promoteBlock np p elims recs
+    catch e => logError m!"could not restate the eliminators {elims.map (·.2.1)} with {p} promoted indices: {e.toMessageData}"
   let ns ← getCurrNamespace
   let mut data : Array (Name × Array Name) := #[]
   let mut params := 0
