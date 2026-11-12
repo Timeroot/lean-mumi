@@ -194,3 +194,68 @@ def Els : List U → Type
 end
 
 end NamesTwice
+
+/-! ## Under binders
+
+A nested occurrence may sit under binders, `(f : Nat → List U)`: the constructor
+takes the original and stores `fun n => ofOrig (f n)`, the hypothesis at it is
+the recursion at each `f n`.  The round trip `toOrig (ofOrig (f n)) = f n` is
+propositional at each `n`, so at the constructor the rule holds by `simp` with
+its lemma, through `funext` (and so `Quot.sound`) -- as for a function field under
+a nesting anywhere (`MumiTests/Nested.lean`, `LocFun`).  Lower mode admits
+`Quot.sound` throughout. -/
+
+namespace Binders
+mumi_spec (simp := [U.rec_many, U.casesOn_many]) (xfail := [axioms])
+mutual
+inductive U : Type where
+  | nat : U
+  | many (f : Nat → List U) : U
+def El : U → Type
+  | .nat => Nat
+  | .many f => Unit
+end
+
+/-- info: U.many : (Nat → List U) → U -/
+#guard_msgs in
+#check @U.many
+
+/-- How many `U`s the first list holds, counting through it. -/
+def count : U → Nat :=
+  U.rec (motive_1 := fun _ => Nat) (motive_2 := fun _ => Nat) 1 (fun _ ih => ih 0 + 1) 0
+    (fun _ _ ih ihs => ih + ihs)
+
+example (f : Nat → List U) : count (.many f) = U.rec_1 (motive_1 := fun _ => Nat)
+    (motive_2 := fun _ => Nat) 1 (fun _ ih => ih 0 + 1) 0 (fun _ _ ih ihs => ih + ihs) (f 0) + 1 := by
+  simp [count, U.rec_many]
+end Binders
+
+namespace BindersL
+set_option mumi.mahlo true
+mumi_spec (simp := [U.rec_many, U.casesOn_many])
+mutual
+inductive U : Type where
+  | nat : U
+  | many (f : Nat → List U) : U
+def El : U → Type
+  | .nat => Nat
+  | .many f => Unit
+end
+end BindersL
+
+-- a decoder reading through the field: over `List U` at each point
+namespace BindersDec
+mumi_spec (simp := [U.rec_many, U.casesOn_many]) (xfail := [axioms])
+mutual
+inductive U : Type where
+  | nat : U
+  | many (n : Nat) (f : Fin n → List U) : U
+def El : U → Type
+  | .nat => Nat
+  | .many n f => (i : Fin n) → Els (f i)
+def Els : List U → Type
+  | [] => Unit
+  | a :: as => El a × Els as
+end
+example (n : Nat) (f : Fin n → List U) : El (.many n f) = ((i : Fin n) → Els (f i)) := by simp
+end BindersDec

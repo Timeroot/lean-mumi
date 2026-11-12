@@ -5460,7 +5460,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
   -- the copies, the inner ones (found later) first
   let order := (Array.range dn.nestings.size).reverse
   -- a copy-typed field of a constructor: its copy
-  let copyField (f : Field) : Option Nat := f.target.bind fun (j, _) => if f.domain.isEmpty then copyOf j else none
+  let copyField (f : Field) : Option Nat := f.target.bind fun (j, _) => copyOf j
   -- a copy is indexed by what its arguments name; its constructors bind that first, implicitly
   let nIdx (k : Nat) : Nat := match copyOf k with
     | some i => dn.nestings[i]!.idx.size
@@ -5473,7 +5473,13 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     | none => pure #[]
   -- a copy-typed field `f` across: `ofOrig` or `toOrig` at its indices
   let across (dir : String) (i' : Nat) (f : Field) : CommandElabM String := do
-    return at_ (copyName i' ++ dir) ((← fArgs f) ++ #[f.name.toString])
+    -- a field under binders goes across under them: `fun x => C.ofOrig (f x)`; a round trip,
+    -- an equation, by `funext` under them
+    let body := at_ (copyName i' ++ dir) ((← fArgs f) ++ #[applyDomain f.name.toString f.domain])
+    if f.domain.isEmpty then return body
+    if (dir.drop 1).contains '_' then
+      return par (String.join (f.domain.toList.map fun x => "funext fun " ++ x.name.toString ++ " => ") ++ body)
+    lambda f.domain body
   -- every field, the copy-typed ones across
   let convAll (dir : String) (c : Ctor) : CommandElabM (Array String) := c.fields.mapM fun f =>
     match copyField f with
@@ -5538,10 +5544,6 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     let some k := b.members.findIdx? (·.name == mn) | continue
     let some ci := b.members[k]!.ctors.findIdx? (·.name == hidden cn) | continue
     let c := b.members[k]!.ctors[ci]!
-    for f in c.fields do
-      if let some (j, _) := f.target then
-        if (copyOf j).isSome && !f.domain.isEmpty then
-          throwError "IR prototype does not yet take a nested occurrence under binders, as in `{f.name}`"
     let conv ← convAll ".ofOrig" c
     let result ← c.pubResult.mapM text
     emitDef (c.doc ++ "@[reducible] ") ((mn ++ cn).toString ++ " " ++ pubPs ++ " " ++ (← dc (← ctorDecl c)) ++ " : " ++
@@ -6210,8 +6212,12 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
       for _ in copies do steps := steps.push "refine (cast_heq _ _).trans ?_"
       for f in copies do
         let i' := (copyField f).get!
+        let h := app ("@" ++ copyName i' ++ ".rec_ofOrig") (pa ++ motiveArgs ++ minorArgs ++ (← fArgs f) ++ #[applyDomain f.name.toString f.domain])
+        -- under binders, pointwise: the two sides are functions into one family
+        let h := if f.domain.isEmpty then h else
+          String.join (f.domain.toList.map fun x => "Mumi.hfunext fun " ++ x.name.toString ++ " => ") ++ h
         steps := steps ++ #["have _ir_E_" ++ f.name.toString ++ " := " ++ (← across ".toOrig_ofOrig" i' f),
-          "have _ir_H_" ++ f.name.toString ++ " := " ++ app ("@" ++ copyName i' ++ ".rec_ofOrig") (pa ++ motiveArgs ++ minorArgs ++ (← fArgs f) ++ #[f.name.toString])]
+          "have _ir_H_" ++ f.name.toString ++ " := " ++ h]
       steps := steps.push "congr 1 <;> first | rfl | assumption | exact HEq.rfl"
       let name := recOf k ++ "_" ++ (← dc c.name.toString)
       emit ("theorem " ++ name ++ " " ++ eqBinders ++ " " ++ (← dc (← fieldsDecl c)) ++ " : " ++ lhs ++ " = " ++ rhs ++

@@ -409,8 +409,10 @@ Current restrictions are explicit:
   where its hypothesis there is `U.rec_i`'s and it holds by `simp`, as for any
   nested field. The nesting may name an earlier index of the carrier (`B : (n :
   Nat) → List (V n) → Type`): its copy is indexed by it, and `B n l` is the
-  member over it at `ofOrig l` all the same. Not yet: a nested occurrence under
-  binders (`(f : Nat → List U)`), in an indexed family (`Vector U n`); a
+  member over it at `ofOrig l` all the same. A nested occurrence may sit under
+  binders (`(f : Nat → List U)`): the constructor stores `fun n => ofOrig (f n)`,
+  and its rule holds by `simp`, the round trip there needing `funext`.  Not yet:
+  a nested occurrence in an indexed family (`Vector U n`); a
   proposition indexed by a nesting naming an earlier index (`P : (n : Nat) →
   List (V n) → Prop`), whose recursion is built with the data's, which takes one
   index at a nesting; and `induction` (as for Lean's own nested inductives,

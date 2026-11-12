@@ -100,6 +100,14 @@ theorem alongIdx_heq {I : Sort u} {F : I → Sort v} (motive : (i : I) → F i �
   cases h
   rfl
 
+/-- Functions pointwise heterogeneously equal are: the recursion at a nested field under binders,
+`fun x => …` at `toOrig (ofOrig (f x))` and at `f x`. -/
+theorem hfunext {α : Sort u} {β β' : α → Sort v} {f : (a : α) → β a} {g : (a : α) → β' a}
+    (h : ∀ a, HEq (f a) (g a)) : HEq f g := by
+  have e : β = β' := funext fun a => type_eq_of_heq (h a)
+  subst e
+  exact heq_of_eq (funext fun a => eq_of_heq (h a))
+
 /-- A function at equal arguments. -/
 theorem heq_app {α : Sort u} {β : α → Sort v} (g : (a : α) → β a) {a b : α} (h : a = b) :
     HEq (g a) (g b) := by
