@@ -58,10 +58,21 @@ namespace Mumi
 declared as definitions, read back through each member's `casesOn`. -/
 meta def publishIRInjs (elems : Array Syntax) : CommandElabM Unit := do
   -- indices Lean would promote to parameters: the eliminators restated so
+  let ns ← getCurrNamespace
+  let ctorsOf (mem : Name) : Array Name := Id.run do
+    for e in elems do
+      if e[1].isOfKind ``Lean.Parser.Command.«inductive» && ns ++ e[1][1][0].getId == mem then
+        return e[1][4].getArgs.map fun c => mem ++ c[3].getId
+    return #[]
   for (elims, recs, np, p) in ← IndRec.Family.promotions.modifyGet (·, #[]) do
+    -- the unpromoted case splits' rules over copies, which the restated ones are read through
+    for (src, _, cases) in elims do
+      unless cases do continue
+      let mem := src.getPrefix
+      discard <| liftTermElabM <| MultiuniverseInductive.attempt? `Mumi m!"no rules for `{src}`" <|
+        addCaseRulesOverCopies np mem (ctorsOf mem) (cases := src)
     try liftTermElabM <| IR.Promote.promoteBlock np p elims recs
     catch e => logError m!"could not restate the eliminators {elims.map (·.2.1)} with {p} promoted indices: {e.toMessageData}"
-  let ns ← getCurrNamespace
   let mut data : Array (Name × Array Name) := #[]
   let mut params := 0
   for e in elems do

@@ -330,3 +330,97 @@ def El : U → Type
   | .many f => Unit
 end
 end BindersDepL
+
+-- an index Lean promotes to a parameter, through a nesting: `R.rec` takes it as a parameter and
+-- the nested list's motive is at `List (R n)` for that one `n`, as Lean's own would
+namespace PromotedNested
+mumi_spec (simp := [R.rec_mk, R.casesOn_mk])
+mutual
+inductive R : Nat → Type where
+  | tip (n : Nat) : R n
+  | mk (n : Nat) (x : List (R n)) : R n
+def f : (n : Nat) → R n → Type
+  | _, .tip n => Fin n
+  | _, .mk n x => Unit
+end
+
+/--
+info: @R.rec : {a : Nat} →
+  {motive_1 : R a → Sort u_1} →
+    {motive_2 : List (R a) → Sort u_1} →
+      motive_1 (R.tip a) →
+        ((x : List (R a)) → motive_2 x → motive_1 (R.mk a x)) →
+          motive_2 [] →
+            ((head : R a) → (tail : List (R a)) → motive_1 head → motive_2 tail → motive_2 (head :: tail)) →
+              (t : R a) → motive_1 t
+-/
+#guard_msgs in
+#check @R.rec
+
+-- recursion through the nesting, by the restated recursor
+def R.size {n : Nat} : R n → Nat
+  | .tip _ => 1
+  | .mk _ xs => 1 + (xs.attach.map fun ⟨x, _⟩ => x.size).sum
+termination_by t => sizeOf t
+decreasing_by
+  have := List.sizeOf_lt_of_mem ‹_›
+  simp_all [R.mk.sizeOf_spec]; omega
+
+-- its equations are the native ones: no hypothesis about the view the match runs through
+/--
+info: PromotedNested.R.size.eq_2 {n : Nat} (x_1 : List (R n)) :
+  (R.mk n x_1).size =
+    1 +
+      (List.map
+          (fun x =>
+            match x with
+            | ⟨x, property⟩ => x.size)
+          x_1.attach).sum
+-/
+#guard_msgs in
+#check R.size.eq_2
+
+example : (R.mk 3 [.tip 3, .mk 3 [.tip 3]]).size = 4 := by
+  simp [R.size]
+end PromotedNested
+
+namespace PromotedNestedL
+set_option mumi.mahlo true
+mumi_spec (simp := [R.rec_mk, R.casesOn_mk])
+mutual
+inductive R : Nat → Type where
+  | tip (n : Nat) : R n
+  | mk (n : Nat) (x : List (R n)) : R n
+def f : (n : Nat) → R n → Type
+  | _, .tip n => Fin n
+  | _, .mk n x => Unit
+end
+end PromotedNestedL
+
+-- two containers, one under a binder, and an index promoted beside one that is not
+namespace PromotedNestedTwo
+mumi_spec (simp := [R.rec_mk, R.casesOn_mk]) (xfail := [axioms])
+mutual
+inductive R : Nat → Bool → Type where
+  | tip (n : Nat) : R n true
+  | mk (n : Nat) (x : List (R n true)) (g : Fin n → Option (R n false)) : R n false
+def f : (n : Nat) → (b : Bool) → R n b → Type
+  | _, _, .tip n => Fin n
+  | _, _, .mk n x g => Unit
+end
+end PromotedNestedTwo
+
+-- two members, each nesting the other, both at the promoted index
+namespace PromotedNestedMutual
+mumi_spec (simp := [A.rec_mk, A.casesOn_mk, B.rec_mk, B.casesOn_mk])
+mutual
+inductive A : Nat → Type where
+  | leaf (n : Nat) : A n
+  | mk (n : Nat) (bs : List (B n)) : A n
+inductive B : Nat → Type where
+  | mk (n : Nat) (as : Option (A n)) : B n
+def f : (n : Nat) → A n → Type
+  | _, .leaf n => Fin n
+  | _, .mk n bs => Unit
+end
+end PromotedNestedMutual

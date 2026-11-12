@@ -3935,7 +3935,7 @@ private def promotable (b : Block) : CommandElabM Nat := do
 /-- Whether a denested block's eliminators are restated over promoted indices: not yet, as the
 facts read off them after (the `casesOn` rules over the copies, the view, the measure,
 injectivity) do not take the promoted shape. -/
-private def promoteNested : Bool := false
+private def promoteNested : Bool := true
 
 def elaborate (elems : Array Syntax) : CommandElabM Unit := do
   let b ← readBlock elems

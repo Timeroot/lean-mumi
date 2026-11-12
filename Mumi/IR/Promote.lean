@@ -267,7 +267,9 @@ def addRules (cases : Bool) (src dst : Name) (recs : Array Name) : TermElabM Uni
             let some rj := recs[j]? | return y
             mkLambdaFVars zs (mkAppN (Lean.mkConst rj us) (pre ++ c'.getAppArgs))
         let rhs := mkAppN m vals
-        let binders := ((Array.range xs.size).filter fun i => i != majorAt && !idxAt.contains i).map (xs[·]!) ++ ys
+        -- the fields; a hypothesis is the recursion's value, not a binder
+        let fields := (ys.zip vals).filterMap fun (y, v) => if v == y then some y else none
+        let binders := ((Array.range xs.size).filter fun i => i != majorAt && !idxAt.contains i).map (xs[·]!) ++ fields
         return some (c, ← mkForallFVars binders (← mkEq lhs rhs), ← mkLambdaFVars binders (← mkEqRefl lhs))
       if let some r := r then out := out.push r
     return out

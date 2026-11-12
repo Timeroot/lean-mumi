@@ -595,7 +595,11 @@ def addTripRules (numParams : Nat) (trips : Array Name) (recs cases : Array Name
       let minors ← (xs.extract (numParams + 1) xs.size).filterM fun x => do
         forallTelescope (← inferType x) fun _ c => pure (c.getAppFn == motive)
       for m in minors do
-        let name := ruleNameOf cs (← m.fvarId!.getUserName)
+        -- named for the constructor the minor premise concludes at, whatever the minor's own name
+        let ctorOf ← forallTelescope (← inferType m) fun _ c => do
+          let some e := c.getAppArgs.back? | return none
+          return e.getAppFn.constName?.map (Name.mkSimple ·.getString!)
+        let name := ruleNameOf cs ((ctorOf).getD (← m.fvarId!.getUserName))
         forallTelescope (← inferType m) fun fields c => do
           -- the case split at the constructor: its indices and major read off
           -- the minor's conclusion
@@ -611,8 +615,10 @@ def addTripRules (numParams : Nat) (trips : Array Name) (recs cases : Array Name
 /--
 The rules of `mem.casesOn` that a round trip keeps from `rfl`, for a member whose
 constructors `ctors` are definitions over copies: the copies are read off those
-definitions, the way a constructor stores a field through `ofOrig`. -/
-def addCaseRulesOverCopies (numParams : Nat) (mem : Name) (ctors : Array Name) : TermElabM Unit := do
+definitions, the way a constructor stores a field through `ofOrig`.  `cases` is the case split,
+`mem.casesOn` unless that is restated later from another. -/
+def addCaseRulesOverCopies (numParams : Nat) (mem : Name) (ctors : Array Name)
+    (cases : Name := mem ++ `casesOn) : TermElabM Unit := do
   let env ← getEnv
   let copiesIn (n : Name) : Array Name :=
     match env.find? n with
@@ -632,7 +638,7 @@ def addCaseRulesOverCopies (numParams : Nat) (mem : Name) (ctors : Array Name) :
   let trips := copies.filterMap fun c =>
     if env.contains (c ++ `toOrig_ofOrig) then some (c ++ `toOrig_ofOrig) else none
   if trips.isEmpty then return
-  addTripRules numParams trips #[] #[mem ++ `casesOn]
+  addTripRules numParams trips #[] #[cases]
 
 /-! ## A block of aliased inductives, joined
 

@@ -1295,7 +1295,8 @@ def addViewByCases (numParams : Nat) (mem : Name) (ctors : Array Name) : MetaM U
       m.mvarId!.assign v
     instantiateMVars (mkAppN f ms)
 
-/-- `X.view_c : (X.c …).view = X.View.c …`, `@[simp]`, by `rfl` where the kernel has it, so
+/-- `X.view_c : (X.c …).view = X.View.c …`, `@[simp]`, by `rfl` where the kernel has it, else by
+the case split's rule `X.casesOn_c`, so
 that `simp` and the equation lemmas of a `match` need not ask Meta to reduce the encoding. -/
 def addViewRulesByRfl (mem : Name) (ctors : Array Name) : MetaM Unit := do
   let simpAttr ← ofExcept <| getAttributeImpl (← getEnv) `simp
@@ -1309,10 +1310,27 @@ def addViewRulesByRfl (mem : Name) (ctors : Array Name) : MetaM Unit := do
         let app := mkAppN (mkConst c us) xs
         let lhs := mkAppN (mkConst (viewFnName mem) us) (concl.getAppArgs.push app)
         let rhs := mkAppN (mkConst (c.replacePrefix mem (viewName mem)) us) xs
-        addDeclNow <| .thmDecl {
-          name, levelParams := ci.levelParams
-          type := ← mkForallFVars xs (← mkEq lhs rhs)
-          value := ← mkLambdaFVars xs (← mkEqRefl lhs) }
+        let goal ← mkEq lhs rhs
+        let env ← getEnv
+        try
+          addDeclNow <| .thmDecl {
+            name, levelParams := ci.levelParams
+            type := ← mkForallFVars xs goal
+            value := ← mkLambdaFVars xs (← mkEqRefl lhs) }
+        catch e =>
+          setEnv env
+          -- a view through a case split that computes at `c` only by its rule `casesOn_c`
+          -- (one restated over promoted indices, read through copies): that rule, at the view
+          let rule := Name.mkStr mem s!"casesOn_{c.getString!}"
+          unless env.contains rule do throw e
+          let ri ← getConstInfo rule
+          let prf := mkConst rule (← ri.levelParams.mapM fun _ => mkFreshLevelMVar)
+          let (ms, _, rty) ← forallMetaTelescope (← inferType prf)
+          unless ← isDefEq rty goal do throw e
+          let value ← instantiateMVars (← mkLambdaFVars xs (← mkExpectedTypeHint (mkAppN prf ms) goal))
+          if value.hasMVar then throw e
+          addDeclNow <| .thmDecl {
+            name, levelParams := ci.levelParams, type := ← mkForallFVars xs goal, value }
       simpAttr.add name default .global
 
 /-- What a block with no pre-terms gets of what `addViews` gives the others: `X.ctorIdx`
