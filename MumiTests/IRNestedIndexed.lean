@@ -451,6 +451,141 @@ end
 
 end BinderLower
 
+/-! ## Several block types in one nesting
+
+The family's parameters may name more than one of the block's types, two members
+(`Hom U V n`) or one member twice around a value (`Foo U 3 U n`): one copy for the
+application, its constructors' fields at each. -/
+
+/-- Paths alternating between two types. -/
+inductive Hom (α β : Type u) : Nat → Type u where
+  | id : Hom α β 0
+  | step {n : Nat} (a : α) (b : β) (h : Hom α β n) : Hom α β (n + 1)
+
+/-- Two type parameters around a value parameter, and an index. -/
+inductive Foo (α : Type u) (k : Nat) (β : Type u) : Nat → Type u where
+  | nil : Foo α k β 0
+  | cons {n : Nat} (a : α) (i : Fin k) (b : β) (rest : Foo α k β n) : Foo α k β (n + 1)
+
+namespace TwoMembers
+set_option mumi.mahlo false
+
+mumi_spec (simp := [U.rec_hom, U.casesOn_hom])
+mutual
+inductive U : Type where
+  | nat : U
+  | hom (n : Nat) (h : Hom U V n) : U
+inductive V : Type where
+  | unit : V
+  | wrap (u : U) : V
+def El : U → Type
+  | .nat => Nat
+  | .hom n h => Elh n h
+def Ev : V → Type
+  | .unit => Unit
+  | .wrap u => El u
+def Elh : (n : Nat) → Hom U V n → Type
+  | _, .id => Unit
+  | _, .step a b h => El a × Ev b × Elh _ h
+end
+
+/--
+info: @U.rec : {motive_1 : U → Sort u_1} →
+  {motive_2 : V → Sort u_1} →
+    {motive_3 : (a : Nat) → Hom U V a → Sort u_1} →
+      motive_1 U.nat →
+        ((n : Nat) → (h : Hom U V n) → motive_3 n h → motive_1 (U.hom n h)) →
+          motive_2 V.unit →
+            ((u : U) → motive_1 u → motive_2 (V.wrap u)) →
+              motive_3 0 Hom.id →
+                ({n : Nat} →
+                    (a : U) →
+                      (b : V) →
+                        (h : Hom U V n) → motive_1 a → motive_2 b → motive_3 n h → motive_3 (n + 1) (Hom.step a b h)) →
+                  (t : U) → motive_1 t
+-/
+#guard_msgs in #check @U.rec
+
+end TwoMembers
+
+namespace TwoMembersLower
+set_option mumi.mahlo true
+set_option maxRecDepth 8000
+
+mumi_spec (simp := [U.rec_hom, U.casesOn_hom])
+mutual
+inductive U : Type where
+  | nat : U
+  | hom (n : Nat) (h : Hom U V n) : U
+inductive V : Type where
+  | unit : V
+  | wrap (u : U) : V
+def El : U → Type
+  | .nat => Nat
+  | .hom n h => Elh n h
+def Ev : V → Type
+  | .unit => Unit
+  | .wrap u => El u
+def Elh : (n : Nat) → Hom U V n → Type
+  | _, .id => Unit
+  | _, .step a b h => El a × Ev b × Elh _ h
+end
+
+end TwoMembersLower
+
+namespace Twice
+set_option mumi.mahlo false
+
+mumi_spec (simp := [U.rec_foo, U.casesOn_foo])
+mutual
+inductive U : Type where
+  | nat : U
+  | foo (n : Nat) (x : Foo U 3 U n) : U
+def El : U → Type
+  | .nat => Nat
+  | .foo n x => Elf n x
+def Elf : (n : Nat) → Foo U 3 U n → Type
+  | _, .nil => Unit
+  | _, .cons a i b r => El a × Fin i.val × El b × Elf _ r
+end
+
+/--
+info: @U.rec : {motive_1 : U → Sort u_1} →
+  {motive_2 : (a : Nat) → Foo U 3 U a → Sort u_1} →
+    motive_1 U.nat →
+      ((n : Nat) → (x : Foo U 3 U n) → motive_2 n x → motive_1 (U.foo n x)) →
+        motive_2 0 Foo.nil →
+          ({n : Nat} →
+              (a : U) →
+                (i : Fin 3) →
+                  (b : U) →
+                    (rest : Foo U 3 U n) →
+                      motive_1 a → motive_1 b → motive_2 n rest → motive_2 (n + 1) (Foo.cons a i b rest)) →
+            (t : U) → motive_1 t
+-/
+#guard_msgs in #check @U.rec
+
+end Twice
+
+namespace TwiceLower
+set_option mumi.mahlo true
+set_option maxRecDepth 8000
+
+mumi_spec (simp := [U.rec_foo, U.casesOn_foo])
+mutual
+inductive U : Type where
+  | nat : U
+  | foo (n : Nat) (x : Foo U 3 U n) : U
+def El : U → Type
+  | .nat => Nat
+  | .foo n x => Elf n x
+def Elf : (n : Nat) → Foo U 3 U n → Type
+  | _, .nil => Unit
+  | _, .cons a i b r => El a × Fin i.val × El b × Elf _ r
+end
+
+end TwiceLower
+
 /-! ## Not yet: a carrier indexed by a nesting in an indexed family -/
 
 namespace Held
