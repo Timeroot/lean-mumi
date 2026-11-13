@@ -1262,7 +1262,11 @@ private def decoderRules (r : Run) (name : Name) (d : Syntax) : TermElabM Unit :
           let vals ← named.toArray.mapM (instantiateMVars ·.2)
           return (← instantiateMVars r).replaceFVars lets vals
         let some c := (← instantiateMVars pat).getAppFn.constName? | return
-        let stmt ← mkForallFVars (bs ++ xs) (← mkEq lhs rhs)
+        -- a field the pattern leaves implicit (`.cons a as` of `Vec.cons {n}`) is bound too,
+        -- before the variables whose types name it
+        let body ← instantiateMVars (← mkForallFVars xs (← mkEq lhs rhs))
+        let ms ← getMVarsNoDelayed body
+        let stmt ← mkForallFVars bs (← mkForallFVars (ms.map mkMVar) body)
         expectRule r (name.getPrefix ++ Name.mkSimple (name.getString! ++ "_" ++ c.getString!)) stmt
 
 /-! ## Computing -/

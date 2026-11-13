@@ -411,8 +411,13 @@ Current restrictions are explicit:
   Nat) → List (V n) → Type`): its copy is indexed by it, and `B n l` is the
   member over it at `ofOrig l` all the same. A nested occurrence may sit under
   binders (`(f : Nat → List U)`): the constructor stores `fun n => ofOrig (f n)`,
-  and its rule holds by `simp`, the round trip there needing `funext`.  Not yet:
-  a nested occurrence in an indexed family (`Vector U n`); a
+  and its rule holds by `simp`, the round trip there needing `funext`. A nested
+  occurrence may be in an indexed family (`(fs : Vec U n)`): the copy is then an
+  indexed family itself, one for all the family's indices, its constructors at
+  the indices the original's conclude at, and `U.rec`'s motive for it is Lean's,
+  `(a : Nat) → Vec U a → Sort u` (tests in `MumiTests/IRNestedIndexed.lean`).
+  Not yet: a carrier indexed by such a nesting (`B : (n : Nat) → Vec A n →
+  Type`); a
   proposition indexed by a nesting naming an earlier index (`P : (n : Nat) →
   List (V n) → Prop`), whose recursion is built with the data's, which takes one
   index at a nesting; and `induction` (as for Lean's own nested inductives,

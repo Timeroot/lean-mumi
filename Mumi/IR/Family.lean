@@ -899,8 +899,12 @@ private def readBlock (elems : Array Syntax) : CommandElabM Block := do
               let x := args.pop[j]!
               if j < before then
                 let (h, xs) := unapp pats.back!
+                -- a field of that name is no clash where the conclusion has it at this index: a
+                -- copy indexed by a local, `cons (n : Nat) … : C n`
                 let fields := match ctorRef? { members, decoders := #[], params, level } (some i) h with
-                  | some (k, ci) => members[k]!.ctors[ci]!.fields.map fun (f : Field) => f.name
+                  | some (k, ci) =>
+                    let c := members[k]!.ctors[ci]!
+                    (c.fields.map fun (f : Field) => f.name).filter fun f => !(c.result[j]?.any (same · f))
                   | none => #[]
                 let taken := xs.any (same · x.name) || fields.contains x.name
                 full := full.push (← parseTerm (if taken || x.implicit then "_" else x.name.toString))
@@ -922,13 +926,16 @@ private def readBlock (elems : Array Syntax) : CommandElabM Block := do
           | throwErrorAt h "Unknown constructor in IR equation"
         unless k == i do throwErrorAt h "This constructor belongs to `{names[k]!}`, not `{m.name}`"
         let c := m.ctors[ci]!
-        -- an implicit field may be left out of the pattern, as Lean's own are; it then goes by its own name
+        -- an implicit field may be left out of the pattern, as Lean's own are; it then goes by its own
+        -- name, unless an index pattern has it (`| n, .cons a as` of `Vec.cons {n}`): then unnamed
         let explicitFields := c.fields.filter (!·.implicit)
+        let idxTaken := idxPats.filterMap id
         let xs : Array Syntax := if xs.size == explicitFields.size && explicitFields.size < c.fields.size then Id.run do
             let mut full : Array Syntax := #[]
             let mut k := 0
             for f in c.fields do
-              if f.implicit then full := full.push (mkIdent f.name).raw
+              if f.implicit then
+                full := full.push (if idxTaken.contains f.name then mkHole .missing else (mkIdent f.name).raw)
               else
                 full := full.push xs[k]!
                 k := k + 1
@@ -939,12 +946,20 @@ private def readBlock (elems : Array Syntax) : CommandElabM Block := do
         unless xs.size == c.fields.size && xs.all (·.isIdent) do throwErrorAt alt "IR equations require one variable for each constructor field (no nested patterns)"
         let idxNames := idxPats.filterMap id
         checkDistinct (xs.map (·.getId) ++ idxNames) (globalNames ++ params.map (·.name))
+        -- an index named as the field the conclusion has there is that field: a copy indexed by a
+        -- local, `cons (n : Nat) … : C n`, read by `| n, v :: vs`
+        let isField (n : Name) : Bool := (List.range idxPats.size).any fun j =>
+          idxPats[j]! == some n && (c.result[j]?.any (same · n))
+        -- a field the clause names, which the clause then reads under the field's own name
+        let named (f : Field) : Bool := (xs.zip c.fields).any fun (x, g) =>
+          g.name == f.name && !x.getId.toString.startsWith "_ir_hole_"
         for n in idxNames do
-          if c.fields.any (·.name == n) then
+          if c.fields.any (fun f => f.name == n && named f) && !isField n then
             throwErrorAt alt "The index name `{n}` is also a field name of `{c.name}`; rename one"
         checkTermBinders (globalNames ++ params.map (·.name) ++ c.fields.map (·.name) ++ xs.map (·.getId) ++ idxNames) alt[3]
         for f in c.fields do
-          if !(xs.any (same · f.name)) && mentionsPrefix alt[3] f.name then
+          -- an index's name is the index, whatever field has it too
+          if !(xs.any (same · f.name)) && !idxNames.contains f.name && mentionsPrefix alt[3] f.name then
             throwErrorAt alt[3] "IR equation would capture constructor field name '{f.name}'; use the constructor's variable names or qualify the external reference"
         unless clauses[ci]!.isMissing do throwErrorAt alt "Duplicate IR constructor equation"
         let pairs := xs.zip c.fields |>.map fun (x,f) => (x.getId, mkIdent f.name)
@@ -4122,6 +4137,12 @@ data copy: `ofOrig` and `toOrig` translate, the constructor `U.tuple` takes a
 The block's own eliminators, over the copies, keep the names `X._nested_rec`
 and so on.
 
+A nesting in an indexed family, `(fs : Vec U n)`, has a copy indexed as the
+family is, `U.nested_Vec_1 : Nat → Type`, one for all its indices: its
+constructors conclude at the original's indices, and bind their fields as the
+original's do (`cons {n} (a : U) …`).  A copy indexed by a local as well (`Vec
+(R n) m`) takes that first, named apart from the original's fields.
+
 A value stores the copy, so the recursor's rule at a constructor with a nested
 field holds as an equation, `U.rec_tuple`, proved through `toOrig (ofOrig fs)
 = fs`; at a closed list it is `rfl`.  Every other rule, and every decoder
@@ -4137,6 +4158,9 @@ structure Nesting where
   /-- The fields or indices the arguments name, with their types: the copy is indexed by them,
   `V.nested_List_1 n` for `List (V n)`. -/
   idx : Array (Name × String) := #[]
+  /-- The indices of an indexed family nested in (`Vec U n`), with their types: the copy is
+  indexed by them after `idx`, and `orig` names them. -/
+  cidx : Array (Name × String) := #[]
   deriving Inhabited
 
 /-- What denesting did to the block. -/
@@ -4161,9 +4185,10 @@ structure Denested where
 
 private def hidden (n : Name) : Name := Name.mkSimple ("_nested_" ++ n.toString)
 
-/-- `I args` where `s` is an application of an inductive type declared before
-the block, not indexed, to arguments mentioning the carriers `members`. -/
-private def nestedApp? (members : Array Name) (s : Syntax) (params : Array Name := #[]) (locals : Array Name := #[]) : CommandElabM (Option (Name × Array Syntax)) := do
+/-- `I args is` where `s` is an application of an inductive type declared before
+the block to parameters `args` mentioning the carriers `members`, and to indices `is`
+(`Vec U n`). -/
+private def nestedApp? (members : Array Name) (s : Syntax) (params : Array Name := #[]) (locals : Array Name := #[]) : CommandElabM (Option (Name × Array Syntax × Array Syntax)) := do
   let s := unparen s
   -- a notation for one, `U × U`, as what it stands for
   let s ← if (s.getKind.toString.startsWith "«term") && mentions s members then liftMacroM (expandMacros s) else pure s
@@ -4171,9 +4196,11 @@ private def nestedApp? (members : Array Name) (s : Syntax) (params : Array Name 
   unless h.isIdent && !members.contains h.getId && mentions s members do return none
   let some ind ← (try some <$> resolveGlobalConstNoOverload h catch _ => pure none) | return none
   let some (.inductInfo info) := (← getEnv).find? ind | return none
-  unless args.size == info.numParams do return none
-  unless info.numIndices == 0 do
-    throwErrorAt s "IR prototype does not yet take a carrier nested in an indexed family"
+  unless args.size == info.numParams + info.numIndices do return none
+  let is := args.extract info.numParams args.size
+  let args := args.extract 0 info.numParams
+  -- the carriers in the parameters: an index is a term like any other
+  unless args.any (mentions · members) do return none
   -- a copy takes the block's parameters, and is indexed by the fields and indices named
   -- (`locals`); anything else bound more locally is not understood
   for a in args do
@@ -4181,26 +4208,69 @@ private def nestedApp? (members : Array Name) (s : Syntax) (params : Array Name 
       unless x.isAnonymous || members.contains x || params.contains x || locals.contains x do
         if (← try some <$> resolveGlobalConstNoOverload (mkIdent x) catch _ => pure none).isNone then
           throwErrorAt s "IR prototype does not yet take a nested occurrence whose arguments name a field or an index, as `{x}` here (a parameter that varies is an index)"
-  return some (ind, args)
+  return some (ind, args, is)
 
-/-- The fields of `I`'s constructor `ctor` at the parameters `args`, as binders
-written as text: Lean's own names, the parameters replaced by the arguments. -/
-private def ctorFieldsAt (ind ctor : Name) (args : Array Syntax) : CommandElabM (Array (Name × String)) := do
+/-- The constructor `ctor` of `I` at the parameters `args`, as text: each field with its binder
+kind, and the indices of its conclusion. -/
+private def ctorAt (ind ctor : Name) (args : Array Syntax) : CommandElabM (Array (Name × BinderInfo × String) × Array String) := do
   let some (.inductInfo info) := (← getEnv).find? ind | throwError "not an inductive: {ind}"
   let some ci := (← getEnv).find? ctor | throwError "unknown constructor {ctor}"
   let raw ← liftTermElabM do
-    Meta.forallTelescope ci.type fun xs _ => do
+    Meta.forallTelescope ci.type fun xs r => do
       let ps := xs.extract 0 info.numParams
       let fs := xs.extract info.numParams xs.size
       let pnames ← ps.mapM fun p => return (← p.fvarId!.getDecl).userName
       let out ← fs.mapM fun f => do
         let d ← f.fvarId!.getDecl
         let stx ← PrettyPrinter.delab d.type
-        return (d.userName.eraseMacroScopes, stx.raw)
+        return (d.userName.eraseMacroScopes, d.binderInfo, stx.raw)
+      let res ← (r.getAppArgs.extract info.numParams r.getAppNumArgs).mapM fun a => do
+        return (← PrettyPrinter.delab a).raw
+      return (pnames, out, res)
+  let (pnames, out, res) := raw
+  let pairs := pnames.zip args
+  return (← out.mapM fun (n, bi, t) => do return (n, bi, ← text (subst t pairs)),
+          ← res.mapM fun a => text (subst a pairs))
+
+/-- The names of the fields of every constructor of `I`. -/
+private def ctorFieldNames (ind : Name) : CommandElabM (Array Name) := do
+  let some (.inductInfo info) := (← getEnv).find? ind | throwError "not an inductive: {ind}"
+  liftTermElabM do
+    let mut out := #[]
+    for c in info.ctors do
+      let ci ← getConstInfo c
+      out := out ++ (← Meta.forallTelescope ci.type fun xs _ =>
+        (xs.extract info.numParams xs.size).mapM fun x => return (← x.fvarId!.getDecl).userName.eraseMacroScopes)
+    return out
+
+/-- The indices of the family `I` at the parameters `args`: names for them, apart from `avoid`,
+and their types as text. -/
+private def familyIndices (ind : Name) (args : Array Syntax) (avoid : Array Name) : CommandElabM (Array (Name × String)) := do
+  let some (.inductInfo info) := (← getEnv).find? ind | throwError "not an inductive: {ind}"
+  let raw ← liftTermElabM do
+    Meta.forallTelescope info.type fun xs _ => do
+      let ps := xs.extract 0 info.numParams
+      let is := xs.extract info.numParams xs.size
+      let pnames ← ps.mapM fun p => return (← p.fvarId!.getDecl).userName
+      let out ← is.mapM fun x => do
+        let d ← x.fvarId!.getDecl
+        return (d.userName.eraseMacroScopes, (← PrettyPrinter.delab d.type).raw)
       return (pnames, out)
   let (pnames, out) := raw
-  let pairs := pnames.zip args |>.map fun (n, a) => (n, a)
-  out.mapM fun (n, t) => do return (n, ← text (subst t pairs))
+  let pairs := pnames.zip args
+  let mut used := avoid
+  let mut res := #[]
+  for (n, ty) in out do
+    -- as Lean names an index it is not told the name of
+    let base := if n.isAnonymous || n.hasMacroScopes || !n.isAtomic then `a else n
+    let mut x := base
+    let mut j := 0
+    while used.contains x do
+      j := j + 1
+      x := Name.mkSimple (base.toString ++ "_" ++ toString j)
+    used := used.push x
+    res := res.push (x, ← text (subst ty pairs))
+  return res
 
 /-- `s` without the named arguments `(x := x)` at the parameters `params`. -/
 private partial def dropNamedParams (params : Array Name) (s : Syntax) : Syntax :=
@@ -4262,7 +4332,11 @@ and each new one added to the table.  `params` are the copies' arguments. -/
 private partial def replaceNested (members : Array Name) (binders : Array Binder) (first : Name) (params : String)
     (table : IO.Ref (Array (String × Nesting))) (locals : Array (Name × Syntax)) (s : Syntax) : CommandElabM Syntax := do
   let paramNames := binders.map (·.name)
-  if let some (ind, args) ← nestedApp? members s paramNames (locals.map (·.1)) then
+  if let some (ind, args, is) ← nestedApp? members s paramNames (locals.map (·.1)) then
+    -- an indexed family's copy is one for all its indices: `Vec U n` as `Vec U`
+    let s := if is.isEmpty then s else
+      let (h, _) := unapp s
+      (Syntax.mkApp ⟨h⟩ (args.map (⟨·⟩)) : Term).raw
     -- one copy per type: an implicit parameter written by name is no difference
     let written ← text (unparen (dropNamedParams paramNames s))
     let idx ← localsNamed members paramNames locals (args.flatMap identsOf)
@@ -4277,12 +4351,35 @@ private partial def replaceNested (members : Array Name) (binders : Array Binder
         -- the original as generated declarations can state it: in full, where a parameter is implicit
         let orig ← if binders.all (fun p => p.info == .default || p.info == .instImplicit) then pure written
           else text (← pinCarriers members binders (dropNamedParams paramNames (unparen s)))
-        let n : Nesting := { orig, ind, args := ← args.mapM text, copy, idx }
+        -- the indices named apart from the original's fields, which its constructors bind after
+        -- them in the copy's (`Vec.cons {n}` in the copy for `Vec (R n) m`, indexed by `n`)
+        let fieldNs ← ctorFieldNames ind
+        let mut used := fieldNs ++ idx.map (·.1)
+        let mut ren : Array (Name × Name) := #[]
+        for (x, _) in idx do
+          if fieldNs.contains x then
+            let mut x' := x
+            let mut j := 0
+            while used.contains x' do
+              j := j + 1
+              x' := Name.mkSimple (x.toString ++ "_" ++ toString j)
+            used := used.push x'
+            ren := ren.push (x, x')
+        let rnT (s : String) : String := ren.foldl (fun s (a, b) => replaceName s a.toString b.toString) s
+        let idx' := idx.map fun (x, t) => ((ren.find? (·.1 == x)).map (·.2) |>.getD x, rnT t)
+        let cidx ← familyIndices ind args (members ++ paramNames ++ idx'.map (·.1))
+        let orig := rnT orig
+        let orig := if cidx.isEmpty then orig else orig ++ " " ++ join (cidx.map (·.1.toString))
+        let n : Nesting := { orig, ind, args := ← args.mapM fun a => do return rnT (← text a), copy, idx := idx', cidx }
         table.modify (·.push (key, n))
         pure n
     -- at the locals here
     let idxArgs := idx.map (·.1.toString)
-    let all := (if params.isEmpty then #[] else #[params]) ++ idxArgs
+    let isArgs ← is.mapM fun a => do
+      let a' ← replaceNested members binders first params table locals a
+      -- a name as it is, which the reader compares binders by
+      if (unparen a').isIdent then text (unparen a') else return par (← text a')
+    let all := (if params.isEmpty then #[] else #[params]) ++ idxArgs ++ isArgs
     return ← parseTerm (if all.isEmpty then n.copy.toString else "(" ++ n.copy.toString ++ " " ++ join all ++ ")")
   match s with
   | .node info k xs => return .node info k (← xs.mapM (replaceNested members binders first params table locals))
@@ -4410,7 +4507,9 @@ def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
     let (idx, res) ← telescope ty
     let mut pos := #[]
     for k in [:idx.size] do
-      if let some (ind, args) ← nestedApp? members idx[k]!.type paramNames localNames then
+      if let some (ind, args, is) ← nestedApp? members idx[k]!.type paramNames localNames then
+        unless is.isEmpty do
+          throwErrorAt idx[k]!.type "IR prototype does not yet take a carrier indexed by `{idx[k]!.type}`, a nested application of an indexed family"
         -- the indices before it its nesting names, which its copy is indexed by
         let named ← localsNamed members paramNames locals (args.flatMap identsOf)
         let ip ← named.mapM fun (x, _) => do
@@ -4490,8 +4589,9 @@ def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
     let alts ← alts.mapM fun alt => do
       let pats := alt[1][0].getSepArgs
       let last := pats.back!
-      -- the copy's indices as the decoder names them
-      let here ← (majorArgs.extract (majorArgs.size - n.idx.size) majorArgs.size).mapM text
+      -- the copy's own indices, which its constructors take first: what the decoder's are, which
+      -- its patterns name as they wish (`| n, v :: vs`)
+      let here := (majorArgs.extract (majorArgs.size - n.cidx.size - n.idx.size) (majorArgs.size - n.cidx.size)).map fun _ => "_"
       let last' ← copyPattern here n last
       return alt.setArg 1 (replaceStx (fun s => if s == last then some last' else none) alt[1])
     out := out.set! i (out[i]!.setArg 1 (d.setArg 3 (d[3].setArg 0 (d[3][0].setArg 0 (d[3][0][0].setArg 0 (mkNullNode alts))))))
@@ -4509,17 +4609,19 @@ def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
     let args ← n.args.mapM parseTerm
     let mut cs := #[]
     -- indexed by what the arguments name, each constructor binding it first
-    let idxNames := n.idx.map (·.1.toString)
-    -- explicitly, as the recursion over a nesting at locals binds them
-    let idxImplicit := n.idx.map fun (x, t) => "(" ++ x.toString ++ " : " ++ t ++ ")"
-    let idxPis := String.join (n.idx.map fun (x, t) => "(" ++ x.toString ++ " : " ++ t ++ ") → ").toList
+    let idxPis := String.join ((n.idx ++ n.cidx).map fun (x, t) => "(" ++ x.toString ++ " : " ++ t ++ ") → ").toList
     for ctor in info.ctors do
-      let fs ← ctorFieldsAt n.ind ctor args
-      let mut binders := idxImplicit
-      for (fname, fty) in fs do
-        let fty ← replaceNested members ps first paramsText table locals (← parseTerm fty)
-        binders := binders.push ("(" ++ fname.toString ++ " : " ++ (← text fty) ++ ")")
-      let resArgs := (if paramsText.isEmpty then #[] else #[paramsText]) ++ idxNames
+      let (fs, res) ← ctorAt n.ind ctor args
+      -- explicitly, as the recursion over a nesting at locals binds them
+      let mut binders := n.idx.map fun (x, t) => "(" ++ x.toString ++ " : " ++ t ++ ")"
+      let idxNames := n.idx.map (·.1.toString)
+      -- an index renamed apart from the original's fields is what it was, to the nestings in them
+      let locals' := locals ++ (← n.idx.mapM fun (x, t) => do return (x, ← parseTerm t))
+      for (fname, bi, fty) in fs do
+        let fty ← replaceNested members ps first paramsText table locals' (← parseTerm fty)
+        binders := binders.push (bracket bi (fname.toString ++ " : " ++ (← text fty)))
+      let res ← res.mapM fun a => do return par (← text (← replaceNested members ps first paramsText table locals' (← parseTerm a)))
+      let resArgs := (if paramsText.isEmpty then #[] else #[paramsText]) ++ idxNames ++ res
       let result := if resArgs.isEmpty then n.copy.toString else n.copy.toString ++ " " ++ join resArgs
       cs := cs.push ("  | " ++ ctor.getString! ++ " " ++ String.intercalate " " binders.toList ++ " : " ++ result)
     let src := "inductive " ++ n.copy.toString ++ " " ++ paramsDecl ++ " : " ++ idxPis ++ level ++ " where\n" ++ String.intercalate "\n" cs.toList
@@ -4600,13 +4702,16 @@ private def deCopy (b : Block) (dn : Denested) (s : String) : CommandElabM Strin
   let mut s := s
   for n in dn.nestings do
     let some (.inductInfo info) := (← getEnv).find? n.ind | continue
-    -- at the copy's indices, the original at what they are
+    -- at the copy's indices, the original at what they are; an indexed family's own indices
+    -- are its constructors' fields
     let xs := n.idx.map (·.1)
     let k := xs.size
-    let origAt (ts : Array String) := par (substNames n.orig xs ts)
+    let ys := xs ++ n.cidx.map (·.1)
+    let origAt (ts : Array String) := par (substNames n.orig ys ts)
     for ctor in info.ctors do
       s := replaceApp s ("@" ++ n.copy.toString ++ "." ++ ctor.getString! ++ paS) k fun ts =>
         "@" ++ ctor.toString ++ " " ++ join (n.args.map fun a => par (substNames a xs ts))
+    let k := ys.size
     s := replaceApp s ("@" ++ n.copy.toString ++ paS) k origAt
     s := replaceApp s (n.copy.toString ++ paS) k origAt
     -- as the denesting writes it: at the explicit parameters
@@ -5487,7 +5592,9 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
   let ns ← getCurrNamespace
   let free (n : String) := "_root_." ++ (ns ++ n.toName).toString
   let motiveArgs := motiveArgs b scope
-  let minorArgs ← (minorArgs b scope).mapM dc
+  -- as `@cons`: a minor premise with an implicit binder (`Vec.cons {n}`) is passed as it is,
+  -- not as the `fun {n} => cons` an implicit lambda makes of it
+  let minorArgs ← (minorArgs b scope).mapM fun a => return "@" ++ (← dc a)
   let motives ← dc (← motiveDecls b scope)
   let minors ← dc (← minorDecls b true scope)
   -- the copies, the inner ones (found later) first
@@ -5500,6 +5607,16 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     | none => 0
   -- the fields the original's constructor has
   let origFields (k : Nat) (c : Ctor) : Array String := (fieldNames c).extract (nIdx k) c.fields.size
+  -- the pattern of the original's constructor at a copy's: a constructor with a field not
+  -- explicit (`Vec.cons {n}`) as `@`, past the parameters
+  let origPat (k : Nat) (c : Ctor) : CommandElabM String := do
+    let fs := join (origFields k c)
+    if (c.fields.extract (nIdx k) c.fields.size).all (·.info == .default) then
+      return "." ++ c.name.toString ++ " " ++ fs
+    let some i := copyOf k | throwError "not a copy: {b.members[k]!.name}"
+    let ind := dn.nestings[i]!.ind
+    let some (.inductInfo info) := (← getEnv).find? ind | throwError "not an inductive: {ind}"
+    return "@" ++ (ind ++ c.name).toString ++ String.join (List.replicate info.numParams " _") ++ " " ++ fs
   -- the index arguments of a field's target
   let fArgs (f : Field) : CommandElabM (Array String) := match f.target with
     | some (_, args) => args.mapM fun a => do return par (← text a)
@@ -5530,7 +5647,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     for ci in [:m.ctors.size] do
       let c := m.ctors[ci]!
       let conv ← convAll ".ofOrig" c
-      cs := cs.push ("  | ." ++ c.name.toString ++ " " ++ join (origFields k c) ++ " => " ++ ctorApp b k ci conv)
+      cs := cs.push ("  | " ++ (← origPat k c) ++ " => " ++ ctorApp b k ci conv)
     emitDef "" (C ++ ".ofOrig " ++ pubPs ++ " " ++ arity ++ " : " ++ orig i ++ " → " ++ ty ++ "\n" ++ String.intercalate "\n" cs.toList)
     -- `toOrig`, by the copy's own recursion
     let mut ms := #[]
@@ -5579,8 +5696,9 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     let c := b.members[k]!.ctors[ci]!
     let conv ← convAll ".ofOrig" c
     let result ← c.pubResult.mapM text
+    -- its indices over the originals too: `Ok (U.tuple fs)`, of the public constructor
     emitDef (c.doc ++ "@[reducible] ") ((mn ++ cn).toString ++ " " ++ pubPs ++ " " ++ (← dc (← ctorDecl c)) ++ " : " ++
-      typeAt b k result ++ " := " ++ ctorApp b k ci conv)
+      (← dc (typeAt b k result)) ++ " := " ++ ctorApp b k ci conv)
   -- the public decoders over a nested application
   for (dname, i) in dn.decoders do
     let some d := b.decoders.find? (·.name == hidden dname) | continue
@@ -6071,7 +6189,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
         if let some (j, args) := scopedTarget b scope f then
           let args ← args.mapM text
           ihs := ihs.push (app ("@" ++ recOf j) (pa ++ motiveArgs ++ minorArgs ++ args ++ #[f.name.toString]))
-      cs := cs.push ("  | ." ++ c.name.toString ++ " " ++ join (origFields k c) ++ " => " ++ app ("@" ++ (← pubMinor k ci)) (fieldNames c ++ ihs))
+      cs := cs.push ("  | " ++ (← origPat k c) ++ " => " ++ app ("@" ++ (← pubMinor k ci)) (fieldNames c ++ ihs))
     let idx := pubIdxNames b k
     emitDef "@[elab_as_elim] " (recOf k ++ " " ++ common ++ " " ++ (← pubArity b k (implicit := true)) ++ " : (_ir_self : " ++ orig i ++ ") → " ++ app (motive b k) (idx ++ #["_ir_self"]) ++ "\n" ++
       String.intercalate "\n" cs.toList)
@@ -6182,7 +6300,9 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
           "have _ir_H_" ++ f.name.toString ++ " := " ++ h]
       -- argument by argument: a copy-typed field by its round trip, its hypothesis by the agreement
       steps := steps.push "congr 1 <;> first | rfl | assumption | exact HEq.rfl"
-      alts := alts.push ("  | " ++ c.name.toString ++ " " ++ join (origFields k c) ++ " " ++ join (own.map fun f => "_ir_ihI_" ++ f.name.toString) ++
+      -- every field named, the implicit ones by `@`
+      let at? := if (c.fields.extract (nIdx k) c.fields.size).all (·.info == .default) then "" else "@"
+      alts := alts.push ("  | " ++ at? ++ c.name.toString ++ " " ++ join (origFields k c) ++ " " ++ join (own.map fun f => "_ir_ihI_" ++ f.name.toString) ++
         " =>\n    " ++ String.intercalate "\n    " steps.toList)
     emit ("theorem " ++ C ++ ".rec_ofOrig " ++ common ++ " " ++ (← pubArity b k (implicit := true)) ++ " (_ir_x : " ++ orig i ++ ") : HEq " ++ copyRec "_ir_x" ++ " " ++
       app ("@" ++ recOf k) (pa ++ motiveArgs ++ minorArgs ++ idx ++ #["_ir_x"]) ++ " := by\n  induction _ir_x with\n" ++ String.intercalate "\n" alts.toList)

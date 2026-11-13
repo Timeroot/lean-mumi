@@ -1,0 +1,476 @@
+import MumiTests.Spec.Harness
+
+/-!
+# Nesting in an indexed family
+
+A carrier may occur nested in an indexed family, `(fs : Vec U n)`, as Lean's own
+nested inductives allow.  The copy is then an indexed family itself, one for all
+the family's indices: `U.nested_Vec_1 : Nat → Type`, its constructors at the
+indices the original's conclude at, `cons {n} (a : U) (v : U.nested_Vec_1 n) :
+U.nested_Vec_1 (n + 1)`.  What the block gets is what Lean gives: `U.rec` has a
+motive `(a : Nat) → Vec U a → Sort u`, its cases for `Vec.nil` and `Vec.cons`
+bind `{n}` as `Vec.cons` does, and `U.rec_1` enters the recursion at any `Vec U
+a`.  The rule at the constructor with the nested field is an equation, as for any
+nesting; every other rule, and every decoder equation, is `rfl`.
+
+`Vec` here is universe polymorphic, as `List` is: one universe up (the upper
+mode) the block's carriers are in `Type 1`.
+-/
+
+set_option autoImplicit false
+
+universe u
+
+inductive Vec (α : Type u) : Nat → Type u where
+  | nil : Vec α 0
+  | cons {n : Nat} (a : α) (v : Vec α n) : Vec α (n + 1)
+
+/-- Two indices. -/
+inductive Mat (α : Type u) : Nat → Nat → Type u where
+  | row {n : Nat} (v : Vec α n) : Mat α 1 n
+  | more {m n : Nat} (v : Vec α n) (rest : Mat α m n) : Mat α (m + 1) n
+
+namespace Codes
+set_option mumi.mahlo false
+
+mumi_spec (simp := [U.rec_tuple, U.casesOn_tuple])
+mutual
+inductive U : Type where
+  | nat : U
+  | tuple (n : Nat) (fs : Vec U n) : U
+def El : U → Type
+  | .nat => Nat
+  | .tuple n fs => Els n fs
+def Els : (n : Nat) → Vec U n → Type
+  | _, .nil => Unit
+  | _, .cons a as => El a × Els _ as
+end
+
+/--
+info: @U.rec : {motive_1 : U → Sort u_1} →
+  {motive_2 : (a : Nat) → Vec U a → Sort u_1} →
+    motive_1 U.nat →
+      ((n : Nat) → (fs : Vec U n) → motive_2 n fs → motive_1 (U.tuple n fs)) →
+        motive_2 0 Vec.nil →
+          ({n : Nat} → (a : U) → (v : Vec U n) → motive_1 a → motive_2 n v → motive_2 (n + 1) (Vec.cons a v)) →
+            (t : U) → motive_1 t
+-/
+#guard_msgs in
+#check @U.rec
+
+/--
+info: Codes.Els_cons (n : Nat) (a : U) (v : Vec U n) : Els (n + 1) (Vec.cons a v) = (El a × Els n v)
+-/
+#guard_msgs in
+#check Els_cons
+
+-- the decoders compute at a closed value
+example : El (.tuple 2 (.cons .nat (.cons .nat .nil))) = (Nat × Nat × Unit) := rfl
+
+def size : U → Nat :=
+  U.rec (motive_2 := fun _ _ => Nat) 1 (fun _ _ ih => ih + 1) 0 (fun _ _ ih ihs => ih + ihs)
+def sizes {n : Nat} : Vec U n → Nat :=
+  U.rec_1 (motive_1 := fun _ => Nat) (motive_2 := fun _ _ => Nat) 1 (fun _ _ ih => ih + 1) 0
+    (fun _ _ ih ihs => ih + ihs)
+
+example (n : Nat) (a : U) (v : Vec U n) : sizes (.cons a v) = size a + sizes v := rfl
+-- the nested rule is an equation, and `rfl` at a closed vector
+example (n : Nat) (fs : Vec U n) : size (.tuple n fs) = sizes fs + 1 := by
+  simp only [size, sizes, U.rec_tuple]
+example : size (.tuple 2 (.cons .nat (.cons .nat .nil))) = 3 := rfl
+
+/-- info: 3 -/
+#guard_msgs in
+#eval size (.tuple 2 (.cons .nat (.cons .nat .nil)))
+
+example (t : U) : True := by cases t <;> trivial
+
+end Codes
+
+namespace CodesLower
+set_option mumi.mahlo true
+set_option maxRecDepth 8000
+
+mumi_spec (simp := [U.rec_tuple, U.casesOn_tuple])
+mutual
+inductive U : Type where
+  | nat : U
+  | tuple (n : Nat) (fs : Vec U n) : U
+def El : U → Type
+  | .nat => Nat
+  | .tuple n fs => Els n fs
+def Els : (n : Nat) → Vec U n → Type
+  | _, .nil => Unit
+  | _, .cons a as => El a × Els _ as
+end
+
+def size : U → Nat :=
+  U.rec (motive_2 := fun _ _ => Nat) 1 (fun _ _ ih => ih + 1) 0 (fun _ _ ih ihs => ih + ihs)
+example : size (.tuple 2 (.cons .nat (.cons .nat .nil))) = 3 := rfl
+
+/-- info: 3 -/
+#guard_msgs in
+#eval size (.tuple 2 (.cons .nat (.cons .nat .nil)))
+
+end CodesLower
+
+/-! ## An index that is no variable -/
+
+namespace Succ
+set_option mumi.mahlo false
+
+mumi_spec (simp := [U.rec_tuple, U.casesOn_tuple])
+mutual
+inductive U : Type where
+  | nat : U
+  | tuple (n : Nat) (fs : Vec U (n + 1)) : U
+def El : U → Type
+  | .nat => Nat
+  | .tuple n fs => Els (n + 1) fs
+def Els : (n : Nat) → Vec U n → Type
+  | _, .nil => Unit
+  | _, .cons a as => El a × Els _ as
+end
+
+/--
+info: U.tuple : (n : Nat) → Vec U (n + 1) → U
+-/
+#guard_msgs in
+#check @U.tuple
+
+end Succ
+
+namespace SuccLower
+set_option mumi.mahlo true
+set_option maxRecDepth 8000
+
+mumi_spec (simp := [U.rec_tuple, U.casesOn_tuple])
+mutual
+inductive U : Type where
+  | nat : U
+  | tuple (n : Nat) (fs : Vec U (n + 1)) : U
+def El : U → Type
+  | .nat => Nat
+  | .tuple n fs => Els (n + 1) fs
+def Els : (n : Nat) → Vec U n → Type
+  | _, .nil => Unit
+  | _, .cons a as => El a × Els _ as
+end
+
+end SuccLower
+
+/-! ## Inside another nesting, and around one
+
+`List (Vec U n)` names the field `n`, so the copy of `List` is indexed by it (its
+constructors take it first, as for any nesting at a local), and that copy's
+`head` is of the copy of `Vec`. -/
+
+namespace InList
+set_option mumi.mahlo false
+
+mumi_spec (simp := [U.rec_tuple, U.casesOn_tuple])
+mutual
+inductive U : Type where
+  | nat : U
+  | tuple (n : Nat) (fs : List (Vec U n)) : U
+def El : U → Type
+  | .nat => Nat
+  | .tuple n fs => Elss n fs
+def Elss : (n : Nat) → List (Vec U n) → Type
+  | _, [] => Unit
+  | n, v :: vs => Els n v × Elss n vs
+def Els : (n : Nat) → Vec U n → Type
+  | _, .nil => Unit
+  | _, .cons a as => El a × Els _ as
+end
+
+/--
+info: @U.rec : {motive_1 : U → Sort u_1} →
+  {motive_2 : (n : Nat) → List (Vec U n) → Sort u_1} →
+    {motive_3 : (a : Nat) → Vec U a → Sort u_1} →
+      motive_1 U.nat →
+        ((n : Nat) → (fs : List (Vec U n)) → motive_2 n fs → motive_1 (U.tuple n fs)) →
+          ((n : Nat) → motive_2 n []) →
+            ((n : Nat) →
+                (head : Vec U n) →
+                  (tail : List (Vec U n)) → motive_3 n head → motive_2 n tail → motive_2 n (head :: tail)) →
+              motive_3 0 Vec.nil →
+                ({n : Nat} → (a : U) → (v : Vec U n) → motive_1 a → motive_3 n v → motive_3 (n + 1) (Vec.cons a v)) →
+                  (t : U) → motive_1 t
+-/
+#guard_msgs in
+#check @U.rec
+
+end InList
+
+namespace OfList
+set_option mumi.mahlo false
+
+mumi_spec (simp := [U.rec_tuple, U.casesOn_tuple])
+mutual
+inductive U : Type where
+  | nat : U
+  | tuple (n : Nat) (fs : Vec (List U) n) : U
+def El : U → Type
+  | .nat => Nat
+  | .tuple n fs => Els n fs
+def Els : (n : Nat) → Vec (List U) n → Type
+  | _, .nil => Unit
+  | _, .cons a as => Ell a × Els _ as
+def Ell : List U → Type
+  | [] => Unit
+  | a :: as => El a × Ell as
+end
+
+end OfList
+
+namespace InListLower
+set_option mumi.mahlo true
+set_option maxRecDepth 8000
+
+mumi_spec (simp := [U.rec_tuple, U.casesOn_tuple])
+mutual
+inductive U : Type where
+  | nat : U
+  | tuple (n : Nat) (fs : List (Vec U n)) : U
+def El : U → Type
+  | .nat => Nat
+  | .tuple n fs => Elss n fs
+def Elss : (n : Nat) → List (Vec U n) → Type
+  | _, [] => Unit
+  | n, v :: vs => Els n v × Elss n vs
+def Els : (n : Nat) → Vec U n → Type
+  | _, .nil => Unit
+  | _, .cons a as => El a × Els _ as
+end
+
+end InListLower
+
+/-! ## Two indices -/
+
+namespace Matrix
+set_option mumi.mahlo false
+
+mumi_spec (simp := [U.rec_grid, U.casesOn_grid])
+mutual
+inductive U : Type where
+  | nat : U
+  | grid (m n : Nat) (g : Mat U m n) : U
+def El : U → Type
+  | .nat => Nat
+  | .grid m n g => Elm m n g
+def Elm : (m n : Nat) → Mat U m n → Type
+  | _, _, .row v => Els _ v
+  | _, _, .more v rest => Els _ v × Elm _ _ rest
+def Els : (n : Nat) → Vec U n → Type
+  | _, .nil => Unit
+  | _, .cons a as => El a × Els _ as
+end
+
+/--
+info: @U.rec_1 : {motive_1 : U → Sort u_1} →
+  {motive_2 : (a a_1 : Nat) → Mat U a a_1 → Sort u_1} →
+    {motive_3 : (a : Nat) → Vec U a → Sort u_1} →
+      motive_1 U.nat →
+        ((m n : Nat) → (g : Mat U m n) → motive_2 m n g → motive_1 (U.grid m n g)) →
+          ({n : Nat} → (v : Vec U n) → motive_3 n v → motive_2 1 n (Mat.row v)) →
+            ({m n : Nat} →
+                (v : Vec U n) →
+                  (rest : Mat U m n) → motive_3 n v → motive_2 m n rest → motive_2 (m + 1) n (Mat.more v rest)) →
+              motive_3 0 Vec.nil →
+                ({n : Nat} → (a : U) → (v : Vec U n) → motive_1 a → motive_3 n v → motive_3 (n + 1) (Vec.cons a v)) →
+                  {a a_1 : Nat} → (t : Mat U a a_1) → motive_2 a a_1 t
+-/
+#guard_msgs in
+#check @U.rec_1
+
+end Matrix
+
+namespace MatrixLower
+set_option mumi.mahlo true
+set_option maxRecDepth 8000
+
+mumi_spec (simp := [U.rec_grid, U.casesOn_grid])
+mutual
+inductive U : Type where
+  | nat : U
+  | grid (m n : Nat) (g : Mat U m n) : U
+def El : U → Type
+  | .nat => Nat
+  | .grid m n g => Elm m n g
+def Elm : (m n : Nat) → Mat U m n → Type
+  | _, _, .row v => Els _ v
+  | _, _, .more v rest => Els _ v × Elm _ _ rest
+def Els : (n : Nat) → Vec U n → Type
+  | _, .nil => Unit
+  | _, .cons a as => El a × Els _ as
+end
+
+end MatrixLower
+
+/-! ## At an indexed member
+
+The member's own index in the nesting's parameters, `Vec (V k) m`: the copy is
+indexed by `k`, as for any nesting at a local, and then by the family's own. -/
+
+namespace Indexed
+set_option mumi.mahlo false
+
+mumi_spec (simp := [V.rec_mk, V.casesOn_mk])
+mutual
+inductive V : Nat → Type where
+  | base (k : Nat) : V k
+  | mk (k m : Nat) (xs : Vec (V k) m) : V (k + 1)
+def E : (k : Nat) → V k → Type
+  | _, .base k => Fin k
+  | _, .mk k m xs => Es k m xs
+def Es : (k m : Nat) → Vec (V k) m → Type
+  | _, _, .nil => Unit
+  | k, _, .cons a as => E k a × Es k _ as
+end
+
+end Indexed
+
+namespace IndexedLower
+set_option mumi.mahlo true
+set_option maxRecDepth 8000
+
+mumi_spec (simp := [V.rec_mk, V.casesOn_mk])
+mutual
+inductive V : Nat → Type where
+  | base (k : Nat) : V k
+  | mk (k m : Nat) (xs : Vec (V k) m) : V (k + 1)
+def E : (k : Nat) → V k → Type
+  | _, .base k => Fin k
+  | _, .mk k m xs => Es k m xs
+def Es : (k m : Nat) → Vec (V k) m → Type
+  | _, _, .nil => Unit
+  | k, _, .cons a as => E k a × Es k _ as
+end
+
+end IndexedLower
+
+/-! ## An index Lean promotes
+
+`R`'s index is a field of every constructor, so Lean makes it a parameter, through
+the nesting too: `Vec (R a) a_1`.  The copy is indexed by `n` (renamed apart from
+`Vec.cons`'s own `{n}` inside), which promotion turns into that parameter, and
+`Vec.cons`'s case binds `{n}` as Lean's does.  The decoder's `| n, _, .cons a as`
+names the index `n`, whatever the constructor's implicit field is called. -/
+
+namespace Promoted
+set_option mumi.mahlo false
+
+mumi_spec (simp := [R.rec_mk, R.casesOn_mk])
+mutual
+inductive R : Nat → Type where
+  | tip (n : Nat) : R n
+  | mk (n : Nat) (m : Nat) (x : Vec (R n) m) : R n
+def f : (n : Nat) → R n → Type
+  | _, .tip n => Fin n
+  | _, .mk n m x => fs n m x
+def fs : (n m : Nat) → Vec (R n) m → Type
+  | _, _, .nil => Unit
+  | n, _, .cons a as => f n a × fs n _ as
+end
+
+/--
+info: @R.rec : {a : Nat} →
+  {motive_1 : R a → Sort u_1} →
+    {motive_2 : (a_1 : Nat) → Vec (R a) a_1 → Sort u_1} →
+      motive_1 (R.tip a) →
+        ((m : Nat) → (x : Vec (R a) m) → motive_2 m x → motive_1 (R.mk a m x)) →
+          motive_2 0 Vec.nil →
+            ({n : Nat} →
+                (a_1 : R a) → (v : Vec (R a) n) → motive_1 a_1 → motive_2 n v → motive_2 (n + 1) (Vec.cons a_1 v)) →
+              (t : R a) → motive_1 t
+-/
+#guard_msgs in
+#check @R.rec
+
+end Promoted
+
+namespace PromotedLower
+set_option mumi.mahlo true
+set_option maxRecDepth 8000
+
+mumi_spec (simp := [R.rec_mk, R.casesOn_mk])
+mutual
+inductive R : Nat → Type where
+  | tip (n : Nat) : R n
+  | mk (n : Nat) (m : Nat) (x : Vec (R n) m) : R n
+def f : (n : Nat) → R n → Type
+  | _, .tip n => Fin n
+  | _, .mk n m x => fs n m x
+def fs : (n m : Nat) → Vec (R n) m → Type
+  | _, _, .nil => Unit
+  | n, _, .cons a as => f n a × fs n _ as
+end
+
+end PromotedLower
+
+/-! ## Under binders
+
+As for `List U` under a binder: one universe up the round trip there is by
+`funext`, so `Quot.sound`; at the written universe nothing takes an axiom. -/
+
+namespace Binder
+set_option mumi.mahlo false
+
+mumi_spec (simp := [U.rec_fam, U.casesOn_fam]) (xfail := [axioms])
+mutual
+inductive U : Type where
+  | nat : U
+  | fam (n : Nat) (f : Bool → Vec U n) : U
+def El : U → Type
+  | .nat => Nat
+  | .fam n f => (b : Bool) → Els n (f b)
+def Els : (n : Nat) → Vec U n → Type
+  | _, .nil => Unit
+  | _, .cons a as => El a × Els _ as
+end
+
+end Binder
+
+namespace BinderLower
+set_option mumi.mahlo true
+set_option maxRecDepth 8000
+
+mumi_spec (simp := [U.rec_fam, U.casesOn_fam])
+mutual
+inductive U : Type where
+  | nat : U
+  | fam (n : Nat) (f : Bool → Vec U n) : U
+def El : U → Type
+  | .nat => Nat
+  | .fam n f => (b : Bool) → Els n (f b)
+def Els : (n : Nat) → Vec U n → Type
+  | _, .nil => Unit
+  | _, .cons a as => El a × Els _ as
+end
+
+end BinderLower
+
+/-! ## Not yet: a carrier indexed by a nesting in an indexed family -/
+
+namespace Held
+set_option mumi.mahlo false
+
+/--
+error: IR prototype does not yet take a carrier indexed by `Vec A n`, a nested application of an indexed family
+-/
+#guard_msgs in
+mutual
+inductive A : Type where
+  | z : A
+  | s (a : A) : A
+inductive B : (n : Nat) → Vec A n → Type where
+  | mk (a : A) : B 1 (.cons a .nil)
+def f : A → Type
+  | .z => Unit
+  | .s a => f a
+def g : (n : Nat) → (v : Vec A n) → B n v → Type
+  | _, _, .mk a => f a
+end
+
+end Held
