@@ -424,3 +424,37 @@ def f : (n : Nat) → A n → Type
   | _, .mk n bs => Unit
 end
 end PromotedNestedMutual
+
+/-! ## Not yet: a `Prop` member beside a nested field
+
+`Ok` is indexed by `U` alone, and `U.pair` holds a proof of it, so `U.rec` is
+Lean's joint recursion with a motive for `Ok`.  With a nested field in the block
+that joint recursion is not built yet (it is where a member is held over a copy),
+so `U.rec` is the data's alone; what is declared is the block as written. -/
+
+namespace PropBesideNested
+set_option mumi.mahlo false
+
+mumi_spec (simp := [U.rec_tuple, U.casesOn_tuple]) (xfail := [rec, recOn, casesOn, rules, sizeOf, matching])
+mutual
+inductive U : Type where
+  | nat : U
+  | tuple (fs : List U) : U
+  | pair (a b : U) (h : Ok a) : U
+inductive Ok : U → Prop where
+  | nat : Ok .nat
+  | tuple (fs : List U) : Ok (.tuple fs)
+def El : U → Type
+  | .nat => Nat
+  | .tuple fs => Els fs
+  | .pair a b _ => El a × El b
+def Els : List U → Type
+  | [] => Unit
+  | a :: as => El a × Els as
+end
+
+/-- info: PropBesideNested.Ok.tuple (fs : List U) : Ok (U.tuple fs) -/
+#guard_msgs in
+#check Ok.tuple
+
+end PropBesideNested
