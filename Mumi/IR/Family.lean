@@ -4835,6 +4835,16 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
     match dn.ctors.find? fun (mn, cn) => mn == m.name && hidden cn == c.name with
     | some (_, cn) => ns ++ m.name ++ cn
     | none => publicName m ++ c.name
+  -- a proof with a constructor taking a field at a copy: its case split is cut out of its
+  -- recursion, which is stated at the originals
+  let fieldAtCopy (m : Member) : CoreM Bool := do
+    let env ← Lean.getEnv
+    return m.prop && m.ctors.any fun c =>
+      match env.find? (ns ++ m.name ++ c.name) with
+      | some ci => (ci.type.find? fun e => match e with
+          | .const n _ => dn.nestings.any (ns ++ ·.copy == n)
+          | _ => false).isSome
+      | none => false
   let fallback : TermElabM Unit := do
     for k in writtenIdx do
       let m := b.members[k]!
@@ -4855,6 +4865,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
       let n := ns ++ m.name
       -- stated at the originals, a case split is cut out of the recursion
       if (heldOf m).isSome then continue
+      if (← fieldAtCopy m) && (← Lean.getEnv).contains (n ++ `rec) then continue
       let env ← Lean.getEnv
       -- the one into `Prop`, where the encoding's own eliminates into any sort
       let small := n ++ Name.mkSimple "_nested__prop_casesOn"
@@ -5026,6 +5037,31 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
                     proofsOver := proofsOver.push f
                   else vals := vals.push f
               let mut out := Lean.mkAppN mins[mi]! (vals ++ ihs)
+              -- a proof's constructor at a copy: its statement displays the data's values, which
+              -- are cast along `ofOrig (toOrig x) = x` (below); along the same equation, over the
+              -- field and the equation at once, so that at `rfl` the cast is gone
+              if tgt < written.size && m.prop && !across.isEmpty then
+                let rec along (k : Nat) (ty : Lean.Expr) : Lean.MetaM Lean.Expr := do
+                  if h : k < across.size then
+                    let (x, cp) := across[k]
+                    let there ← ofO cp ps (← toO cp ps x)
+                    let e := Lean.mkAppN (← cst (cp ++ `ofOrig_toOrig)) (ps.push x)
+                    let xTy ← inferType x
+                    let tO ← toO cp ps x
+                    -- `toOrig x` stays as it is: the public readings are at it
+                    withLocalDeclD `o (← inferType tO) fun o => do
+                      let ty0 := (ty.replace fun s => if s == e then some (Lean.mkFVar ⟨`_ir_e⟩) else none)
+                      let ty0 := ty0.replace fun s => if s == tO then some o else none
+                      withLocalDeclD `y xTy fun y => do
+                        withLocalDeclD `ey (← mkEq there y) fun ey => do
+                          let body := ((ty0.replaceFVar (Lean.mkFVar ⟨`_ir_e⟩) ey).replaceFVar x y).replaceFVar o tO
+                          let motive ← mkLambdaFVars #[y, ey] body
+                          let atThere := (motive.beta #[there, ← mkEqRefl there])
+                          let inner ← along (k + 1) (← Core.betaReduce atThere)
+                          return Lean.mkAppN (Lean.mkConst ``Eq.rec [.zero, ← getLevel xTy])
+                            #[xTy, there, motive, inner, x, e]
+                  else return out
+                out ← along 0 (← Core.betaReduce concl)
               -- a member's constructor at a copy: along `ofOrig (toOrig x) = x`, a field at a time
               if tgt < written.size && !m.prop then
                 let fam := concl.appFn!
@@ -5474,8 +5510,8 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
         let n := publicName b.members[k]!
         Mumi.addMajorFirst np n (n ++ `rec) (n ++ `recOn)
       -- stated at the originals, a case split is cut out of the recursion
-      unless dn.heldProps.isEmpty do
-        for m in written do
+      for m in written do
+          unless !dn.heldProps.isEmpty || (← fieldAtCopy m) do continue
           let n := publicName m
           if (← Lean.getEnv).contains (n ++ `casesOn) then continue
           let elim := (← Lean.getConstInfo (n ++ `rec)).levelParams.take 1
@@ -5697,8 +5733,11 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     let conv ← convAll ".ofOrig" c
     let result ← c.pubResult.mapM text
     -- its indices over the originals too: `Ok (U.tuple fs)`, of the public constructor
-    emitDef (c.doc ++ "@[reducible] ") ((mn ++ cn).toString ++ " " ++ pubPs ++ " " ++ (← dc (← ctorDecl c)) ++ " : " ++
-      (← dc (typeAt b k result)) ++ " := " ++ ctorApp b k ci conv)
+    let rest := (mn ++ cn).toString ++ " " ++ pubPs ++ " " ++ (← dc (← ctorDecl c)) ++ " : " ++
+      (← dc (typeAt b k result)) ++ " := " ++ ctorApp b k ci conv
+    -- a proof's is a theorem: nothing unfolds a proof
+    if b.members[k]!.prop then emit (c.doc ++ "theorem " ++ rest)
+    else emitDef (c.doc ++ "@[reducible] ") rest
   -- the public decoders over a nested application
   for (dname, i) in dn.decoders do
     let some d := b.decoders.find? (·.name == hidden dname) | continue

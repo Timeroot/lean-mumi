@@ -425,17 +425,17 @@ def f : (n : Nat) → A n → Type
 end
 end PromotedNestedMutual
 
-/-! ## Not yet: a `Prop` member beside a nested field
+/-! ## A `Prop` member beside a nested field
 
 `Ok` is indexed by `U` alone, and `U.pair` holds a proof of it, so `U.rec` is
-Lean's joint recursion with a motive for `Ok`.  With a nested field in the block
-that joint recursion is not built yet (it is where a member is held over a copy),
-so `U.rec` is the data's alone; what is declared is the block as written. -/
+Lean's joint recursion with a motive for `Ok`, displayed over `U`'s.  `Ok.tuple`
+takes a nested field itself: its case in the recursion is moved across the
+round trip as `U.tuple`'s is, and `Ok.casesOn` is cut out of `Ok.rec`. -/
 
 namespace PropBesideNested
 set_option mumi.mahlo false
 
-mumi_spec (simp := [U.rec_tuple, U.casesOn_tuple]) (xfail := [rec, recOn, casesOn, rules, sizeOf, matching])
+mumi_spec (simp := [U.rec_tuple, U.casesOn_tuple])
 mutual
 inductive U : Type where
   | nat : U
@@ -458,3 +458,69 @@ end
 #check Ok.tuple
 
 end PropBesideNested
+
+namespace PropBesideNestedLower
+set_option mumi.mahlo true
+set_option maxRecDepth 8000
+
+mumi_spec (simp := [U.rec_tuple, U.casesOn_tuple])
+mutual
+inductive U : Type where
+  | nat : U
+  | tuple (fs : List U) : U
+  | pair (a b : U) (h : Ok a) : U
+inductive Ok : U → Prop where
+  | nat : Ok .nat
+  | tuple (fs : List U) : Ok (.tuple fs)
+def El : U → Type
+  | .nat => Nat
+  | .tuple fs => Els fs
+  | .pair a b _ => El a × El b
+def Els : List U → Type
+  | [] => Unit
+  | a :: as => El a × Els as
+end
+
+end PropBesideNestedLower
+
+/-! Two nested fields in a proof's constructor, and a proof among its fields: the
+case is moved across each round trip in turn. -/
+
+namespace PropTwoNested
+set_option mumi.mahlo false
+
+mumi_spec (simp := [U.rec_two, U.casesOn_two])
+mutual
+inductive U : Type where
+  | nat : U
+  | two (fs gs : List U) : U
+  | pair (a : U) (h : Ok a) : U
+inductive Ok : U → Prop where
+  | nat : Ok .nat
+  | two (fs gs : List U) (h : Ok .nat) : Ok (.two fs gs)
+  | pair (a : U) (h : Ok a) : Ok (.pair a h)
+def El : U → Type
+  | .nat => Nat
+  | .two fs gs => Els fs × Els gs
+  | .pair a _ => El a
+def Els : List U → Type
+  | [] => Unit
+  | a :: as => El a × Els as
+end
+
+/--
+info: @Ok.rec : ∀ {motive_1 : U → Sort u_1} {motive_2 : (a : U) → motive_1 a → Ok a → Prop} {motive_3 : List U → Sort u_1}
+  (nat : motive_1 U.nat) (two : (fs gs : List U) → motive_3 fs → motive_3 gs → motive_1 (U.two fs gs))
+  (pair : (a : U) → (h : Ok a) → (a_ih : motive_1 a) → motive_2 a a_ih h → motive_1 (a.pair h))
+  (nat_1 : motive_2 U.nat nat Ok.nat)
+  (two_1 :
+    ∀ (fs gs : List U) (h : Ok U.nat) (fs_ih : motive_3 fs) (gs_ih : motive_3 gs),
+      motive_2 U.nat nat h → motive_2 (U.two fs gs) (two fs gs fs_ih gs_ih) ⋯)
+  (pair_1 :
+    ∀ (a : U) (h : Ok a) (a_ih : motive_1 a) (h_ih : motive_2 a a_ih h), motive_2 (a.pair h) (pair a h a_ih h_ih) ⋯)
+  (nil : motive_3 []) (cons : (head : U) → (tail : List U) → motive_1 head → motive_3 tail → motive_3 (head :: tail))
+  {a : U} (t : Ok a), motive_2 a (U.rec nat two pair nat_1 two_1 pair_1 nil cons a) t
+-/
+#guard_msgs in #check @Ok.rec
+
+end PropTwoNested
