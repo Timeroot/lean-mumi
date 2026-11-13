@@ -416,6 +416,11 @@ Current restrictions are explicit:
   indexed family itself, one for all the family's indices, its constructors at
   the indices the original's conclude at, and `U.rec`'s motive for it is Lean's,
   `(a : Nat) → Vec U a → Sort u` (tests in `MumiTests/IRNestedIndexed.lean`).
+  A proposition beside nested fields (`Ok : U → Prop` with `U.pair (h : Ok a)`)
+  makes `U.rec` the joint recursion with `Ok`'s motive displayed over `U`'s,
+  also where `Ok`'s own constructors take a nested field (`Ok.tuple (fs : List
+  U)`, at `Vec U n` or `List (V k)` as well): its case is moved across the round
+  trip as the data's is, and `Ok.casesOn` is cut out of `Ok.rec`.
   Not yet: a carrier indexed by such a nesting (`B : (n : Nat) → Vec A n →
   Type`); a
   proposition indexed by a nesting naming an earlier index (`P : (n : Nat) →

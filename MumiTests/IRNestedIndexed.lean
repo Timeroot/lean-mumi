@@ -586,6 +586,65 @@ end
 
 end TwiceLower
 
+/-! ## A `Prop` member beside the nesting
+
+As with `List`, `U.rec` is the joint recursion with `Ok`'s motive displayed over
+`U`'s, the nesting's motive over the family's index, and `Ok.tuple` takes the
+nested field itself. -/
+
+namespace PropBeside
+set_option mumi.mahlo false
+
+mumi_spec (simp := [U.rec_tuple, U.casesOn_tuple])
+mutual
+inductive U : Type where
+  | nat : U
+  | tuple (n : Nat) (fs : Vec U n) : U
+  | pair (a b : U) (h : Ok a) : U
+inductive Ok : U → Prop where
+  | nat : Ok .nat
+  | tuple (n : Nat) (fs : Vec U n) : Ok (.tuple n fs)
+def El : U → Type
+  | .nat => Nat
+  | .tuple n fs => Els n fs
+  | .pair a b _ => El a × El b
+def Els : (n : Nat) → Vec U n → Type
+  | _, .nil => Unit
+  | _, .cons a as => El a × Els _ as
+end
+
+/--
+info: @Ok.casesOn : ∀ {motive_2 : (a : U) → Ok a → Prop} {a : U} (t : Ok a),
+  motive_2 U.nat Ok.nat → (∀ (n : Nat) (fs : Vec U n), motive_2 (U.tuple n fs) ⋯) → motive_2 a t
+-/
+#guard_msgs in #check @Ok.casesOn
+
+end PropBeside
+
+namespace PropBesideLower
+set_option mumi.mahlo true
+set_option maxRecDepth 8000
+
+mumi_spec (simp := [U.rec_tuple, U.casesOn_tuple])
+mutual
+inductive U : Type where
+  | nat : U
+  | tuple (n : Nat) (fs : Vec U n) : U
+  | pair (a b : U) (h : Ok a) : U
+inductive Ok : U → Prop where
+  | nat : Ok .nat
+  | tuple (n : Nat) (fs : Vec U n) : Ok (.tuple n fs)
+def El : U → Type
+  | .nat => Nat
+  | .tuple n fs => Els n fs
+  | .pair a b _ => El a × El b
+def Els : (n : Nat) → Vec U n → Type
+  | _, .nil => Unit
+  | _, .cons a as => El a × Els _ as
+end
+
+end PropBesideLower
+
 /-! ## Not yet: a carrier indexed by a nesting in an indexed family -/
 
 namespace Held

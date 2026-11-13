@@ -4917,7 +4917,10 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
         forallTelescope ofO.type fun xs _ => do
           let some x := xs.back? | throwError "`ofOrig` takes nothing"
           let ty ← Lean.instantiateMVars (← inferType x)
-          mkLambdaFVars xs.pop ty
+          -- an indexed family at its parameters, its own indices the copy's last
+          let nc := nest.cidx.size
+          let ty := Lean.mkAppN ty.getAppFn (ty.getAppArgs.extract 0 (ty.getAppNumArgs - nc))
+          mkLambdaFVars (xs.pop.extract 0 (xs.size - 1 - nc)) ty
       let targetsM ← written.mapM fun m => do
         let n := publicName m
         let info ← Lean.getConstInfo n
@@ -4940,6 +4943,20 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
         let .const h _ := ty.getAppFn | none
         let i ← dn.nestings.findIdx? (ns ++ ·.copy == h)
         some (copyName i)
+      -- `ty` is at the nesting `app` (at the parameters): an indexed family's at any indices
+      let isAt (app ty : Lean.Expr) : Bool :=
+        app == ty || (!app.isLambda && ty.getAppFn == app.getAppFn
+          && ty.getAppNumArgs > app.getAppNumArgs
+          && ty.getAppArgs.extract 0 app.getAppNumArgs == app.getAppArgs)
+      -- `c` at `pre`, then at what the type of `x` says, then at `x`
+      let atX (c : Lean.Expr) (pre : Array Lean.Expr) (x : Lean.Expr) : Lean.MetaM Lean.Expr := do
+        let ty ← instantiateForall (← inferType c) pre
+        let (ms, _, _) ← forallMetaTelescopeReducing ty
+        let some last := ms.back? | throwError "{c} takes nothing"
+        unless ← isDefEq (← inferType last) (← inferType x) do
+          throwError "{x} is not where {c} takes it"
+        let args ← ms.pop.mapM Lean.instantiateMVars
+        return Lean.mkAppN c (pre ++ args.push x)
       let nMotives := targets.size
       let nMinors := targets.foldl (fun a t => a + t.ctors.size) 0
       let rawInfo ← Lean.getConstInfo (ns ++ b.members[0]!.name ++ `_nested_joint)
@@ -4955,13 +4972,13 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
             let majorTy ← Lean.instantiateMVars (← inferType zs.back!)
             let some q := (Array.range targets.size).find? fun q =>
                 if targets[q]!.app.isConst then majorTy.getAppFn.isConstOf targets[q]!.app.constName!
-                else targets[q]!.app.beta ps == majorTy
+                else isAt (targets[q]!.app.beta ps) majorTy
               | throwError "a motive of no target"
             return q
       let toO (cp : Name) (ps : Array Lean.Expr) (x : Lean.Expr) : Lean.MetaM Lean.Expr := do
-        return Lean.mkAppN (← cst (cp ++ `toOrig)) (ps.push x)
+        atX (← cst (cp ++ `toOrig)) ps x
       let ofO (cp : Name) (ps : Array Lean.Expr) (x : Lean.Expr) : Lean.MetaM Lean.Expr := do
-        return Lean.mkAppN (← cst (cp ++ `ofOrig)) (ps.push x)
+        atX (← cst (cp ++ `ofOrig)) ps x
       -- the raw motives and minor premises, from the public ones
       -- `h` at a type with each of `xs` read through its round trip
       let aroundTrips (ps : Array Lean.Expr) (h : Lean.Expr) (xs : Array (Lean.Expr × Name)) : Lean.MetaM Lean.Expr := do
@@ -4972,7 +4989,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
           let there ← ofO cp ps (← toO cp ps x)
           let xTy ← inferType x
           let fam ← withLocalDeclD `y xTy fun y => mkLambdaFVars #[y] (ty.replaceFVar x y)
-          let e := Lean.mkAppN (← cst (cp ++ `ofOrig_toOrig)) (ps.push x)
+          let e := (← atX (← cst (cp ++ `ofOrig_toOrig)) ps x)
           let eq := Lean.mkApp6 (Lean.mkConst ``congrArg [← getLevel xTy, (Lean.mkLevelSucc .zero)]) xTy (Lean.mkSort .zero) x there fam
             (← mkEqSymm e)
           out := Lean.mkApp4 (Lean.mkConst ``Eq.mp [.zero]) ty (fam.beta #[there]) eq out
@@ -5005,8 +5022,10 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
                 mkLambdaFVars zs (Lean.mkAppN m (args.push (← aroundTrips ps zs.back! across)))
             else
               let copy := copyName (tgt - written.size)
-              withLocalDeclD `c (Lean.mkAppN (← cst copy) ps) fun c => do
-                mkLambdaFVars #[c] (Lean.mkApp m (← toO copy ps c))
+              -- over the copy's indices, which the public motive takes first
+              forallTelescope (← inferType (Lean.mkAppN (← cst copy) ps)) fun is _ => do
+                withLocalDeclD `c (Lean.mkAppN (← cst copy) (ps ++ is)) fun c => do
+                  mkLambdaFVars (is.push c) (Lean.mkAppN m (is.push (← toO copy ps c)))
           rawMotsAcc := rawMotsAcc.push v
           motTy := body.instantiate1 v
         let rawMots := rawMotsAcc
@@ -5045,7 +5064,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
                   if h : k < across.size then
                     let (x, cp) := across[k]
                     let there ← ofO cp ps (← toO cp ps x)
-                    let e := Lean.mkAppN (← cst (cp ++ `ofOrig_toOrig)) (ps.push x)
+                    let e := (← atX (← cst (cp ++ `ofOrig_toOrig)) ps x)
                     let xTy ← inferType x
                     let tO ← toO cp ps x
                     -- `toOrig x` stays as it is: the public readings are at it
@@ -5076,7 +5095,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
                     rest := rest.replaceFVar y (← ofO cq ps (← toO cq ps y))
                   let rest' := rest
                   let xTy ← inferType x
-                  let e := Lean.mkAppN (← cst (cp ++ `ofOrig_toOrig)) (ps.push x)
+                  let e := (← atX (← cst (cp ++ `ofOrig_toOrig)) ps x)
                   let lA ← getLevel (Lean.mkApp fam major)
                   let famAt ← withLocalDeclD `y xTy fun y => do
                     mkLambdaFVars #[y] (Lean.mkApp fam (rest'.replaceFVar x y))
@@ -5146,7 +5165,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
       let atOf (ps : Array Lean.Expr) (fty : Lean.Expr) : Option Nat :=
         (Array.range targets.size).find? fun q =>
           if q < written.size then fty.getAppFn.isConstOf targets[q]!.app.constName!
-          else targets[q]!.app.beta ps == fty
+          else isAt (targets[q]!.app.beta ps) fty
       -- a nesting's, by the kernel's recursion over the original
       let kernelRec (t : Nat) (ps : Array Lean.Expr) (lvl : Lean.Level) :
           Lean.MetaM (Name × List Lean.Level × Array Lean.Expr × Lean.InductiveVal × Lean.RecursorVal) := do
@@ -5190,7 +5209,8 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
                         used := used + 1
                       else
                         let idx := if q < written.size then fty.getAppArgs.extract np fty.getAppNumArgs else #[]
-                        vals := vals.push (Lean.mkAppN (Lean.mkConst targets[q]!.out us) (front ++ idx.push f))
+                        vals := vals.push (← if q < written.size then pure (Lean.mkAppN (Lean.mkConst targets[q]!.out us) (front ++ idx.push f))
+                          else atX (Lean.mkConst targets[q]!.out us) front f)
                   mkLambdaFVars (fs ++ ihs) (Lean.mkAppN mins[start + w]! (fs ++ vals))
           forallTelescope concl fun majors _ => do
             mkLambdaFVars (front ++ majors)
@@ -5226,8 +5246,8 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
             (ps ++ rawMots ++ rawMins ++ idx.push f))
         else
           let copy := copyName (q - written.size)
-          return some (Lean.mkAppN (Lean.mkConst (copy ++ `_nested_joint) us)
-            (ps ++ rawMots ++ rawMins ++ #[← ofO copy ps f]))
+          return some (← atX (Lean.mkConst (copy ++ `_nested_joint) us)
+            (ps ++ rawMots ++ rawMins) (← ofO copy ps f))
       for i in (List.range dn.nestings.size).reverse do
         let t := written.size + i
         let copy := copyName i
@@ -5238,9 +5258,9 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
           let (rawMots, rawMins) ← rawAt front
           let mot := mots[(order.idxOf? t).getD 0]!
           let lhsAt (x : Lean.Expr) : Lean.MetaM Lean.Expr := do
-            return Lean.mkAppN (Lean.mkConst (copy ++ `_nested_joint) us) (ps ++ rawMots ++ rawMins ++ #[← ofO copy ps x])
-          let rhsAt (x : Lean.Expr) : Lean.Expr := Lean.mkAppN (Lean.mkConst targets[t]!.out us) (front.push x)
-          let heqAt (x : Lean.Expr) : Lean.MetaM Lean.Expr := do mkHEq (← lhsAt x) (rhsAt x)
+            atX (Lean.mkConst (copy ++ `_nested_joint) us) (ps ++ rawMots ++ rawMins) (← ofO copy ps x)
+          let rhsAt (x : Lean.Expr) : Lean.MetaM Lean.Expr := atX (Lean.mkConst targets[t]!.out us) front x
+          let heqAt (x : Lean.Expr) : Lean.MetaM Lean.Expr := do mkHEq (← lhsAt x) (← rhsAt x)
           let (ind, recVs, args, ii, recI) ← kernelRec t ps .zero
           let motive ← forallTelescope concl fun majors _ => do
             mkLambdaFVars majors (← heqAt majors.back!)
@@ -5265,18 +5285,19 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
                     | some q =>
                       hyps1 := hyps1.push (← (rawValue front rawMots rawMins ps f)).get!
                       let idx := if q < written.size then fty.getAppArgs.extract np fty.getAppNumArgs else #[]
-                      hyps2 := hyps2.push (Lean.mkAppN (Lean.mkConst targets[q]!.out us) (front ++ idx.push f))
+                      hyps2 := hyps2.push (← if q < written.size then pure (Lean.mkAppN (Lean.mkConst targets[q]!.out us) (front ++ idx.push f))
+                        else atX (Lean.mkConst targets[q]!.out us) front f)
                       if q < written.size then
                         vals1 := vals1.push f
                       else
                         let cq := copyName (q - written.size)
                         let round ← toO cq ps (← ofO cq ps f)
                         vals1 := vals1.push round
-                        let e := Lean.mkAppN (← cst (cq ++ `toOrig_ofOrig)) (ps.push f)
+                        let e := (← atX (← cst (cq ++ `toOrig_ofOrig)) ps f)
                         haveTys := haveTys.push (← inferType e)
                         haveVals := haveVals.push e
-                        let hv := if q == t then ihs[used]!
-                          else Lean.mkAppN (Lean.mkConst (agreeName (q - written.size)) us) (front.push f)
+                        let hv ← if q == t then pure ihs[used]!
+                          else (atX (Lean.mkConst (agreeName (q - written.size)) us) front f)
                         if q == t then used := used + 1
                         haveTys := haveTys.push (← inferType hv)
                         haveVals := haveVals.push hv
@@ -5329,8 +5350,8 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
             let a := idx[0]!
             let aArgs := A.getAppArgs
             let bArgs := body.getAppArgs
-            let e := Lean.mkAppN (← cst (copyName i ++ `toOrig_ofOrig)) (ps.push a)
-            let H := Lean.mkAppN (Lean.mkConst (agreeName i) us) (front.push a)
+            let e := (← atX (← cst (copyName i ++ `toOrig_ofOrig)) ps a)
+            let H := (← atX (Lean.mkConst (agreeName i) us) front a)
             let α ← inferType a
             let mot := body.getAppFn
             -- `M : (a : α) → β a → R a → Prop`, read off the motive itself
@@ -5380,7 +5401,8 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
                   fieldTysAcc := fieldTysAcc.push fty
                   let idxq := if q < written.size then fty.getAppArgs.extract np fty.getAppNumArgs else #[]
                   hyps1 := hyps1.push (← (rawValue front rawMots rawMins ps f)).get!
-                  hyps2 := hyps2.push (Lean.mkAppN (Lean.mkConst targets[q]!.out us) (front ++ idxq.push f))
+                  hyps2 := hyps2.push (← if q < written.size then pure (Lean.mkAppN (Lean.mkConst targets[q]!.out us) (front ++ idxq.push f))
+                    else atX (Lean.mkConst targets[q]!.out us) front f)
                   if q < written.size then
                     vals1 := vals1.push f
                     rawFields := rawFields.push f
@@ -5388,8 +5410,8 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
                     let cq := copyName (q - written.size)
                     rawFields := rawFields.push (← ofO cq ps f)
                     vals1 := vals1.push (← toO cq ps (← ofO cq ps f))
-                    let e := Lean.mkAppN (← cst (cq ++ `toOrig_ofOrig)) (ps.push f)
-                    let hv := Lean.mkAppN (Lean.mkConst (agreeName (q - written.size)) us) (front.push f)
+                    let e := (← atX (← cst (cq ++ `toOrig_ofOrig)) ps f)
+                    let hv := (← atX (Lean.mkConst (agreeName (q - written.size)) us) front f)
                     haveTys := haveTys.push (← inferType e) |>.push (← inferType hv)
                     haveVals := haveVals.push e |>.push hv
                 | none =>

@@ -524,3 +524,39 @@ info: @Ok.rec : ∀ {motive_1 : U → Sort u_1} {motive_2 : (a : U) → motive_1
 #guard_msgs in #check @Ok.rec
 
 end PropTwoNested
+
+/-! At a nesting indexed by a field, `List (V k)`: the same, the nesting's motive
+over `k`.  `V.rec_1` is reached through the copy, so at `cons` it is an equation. -/
+
+namespace PropAtIndexedNesting
+set_option mumi.mahlo false
+
+mumi_spec (simp := [V.rec_mk, V.casesOn_mk, V.rec_1_cons])
+mutual
+inductive V : Nat → Type where
+  | base (k : Nat) : V k
+  | mk (k : Nat) (xs : List (V k)) : V (k + 1)
+  | chk (k : Nat) (v : V k) (h : Ok k v) : V k
+inductive Ok : (k : Nat) → V k → Prop where
+  | base (k : Nat) : Ok k (.base k)
+  | mk (k : Nat) (xs : List (V k)) : Ok (k + 1) (.mk k xs)
+end
+
+end PropAtIndexedNesting
+
+namespace PropAtIndexedNestingLower
+set_option mumi.mahlo true
+set_option maxRecDepth 8000
+
+mumi_spec (simp := [V.rec_mk, V.casesOn_mk, V.rec_1_cons])
+mutual
+inductive V : Nat → Type where
+  | base (k : Nat) : V k
+  | mk (k : Nat) (xs : List (V k)) : V (k + 1)
+  | chk (k : Nat) (v : V k) (h : Ok k v) : V k
+inductive Ok : (k : Nat) → V k → Prop where
+  | base (k : Nat) : Ok k (.base k)
+  | mk (k : Nat) (xs : List (V k)) : Ok (k + 1) (.mk k xs)
+end
+
+end PropAtIndexedNestingLower
