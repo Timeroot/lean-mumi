@@ -5231,8 +5231,13 @@ recursive calls pass `PUnit.unit`; the recursors under their own names are
 these applied to it. -/
 private def addPaddedRecAuxs (docCtx : LocalContext × LocalInstances) (levelParams : List Name)
     (auxs : Array (Name × Expr × Expr)) : TermElabM Unit := do
-  -- what every recursor of the group fixes: its leading arguments, the same in all
-  let tys ← auxs.mapM fun (_, ty, _) => forallTelescope ty fun xs _ => xs.mapM fun x => inferType x
+  -- what every recursor of the group fixes: its leading arguments, the same in all.  Compared
+  -- as binders, under the ones before: a minor premise names the motives, which separate
+  -- telescopes would give different free variables
+  let rec domains : Expr → Array Expr
+    | .forallE _ d b _ => #[d] ++ domains b
+    | _ => #[]
+  let tys := auxs.map fun (_, ty, _) => domains ty
   let mut nFixed := 0
   while tys.all (nFixed < ·.size) && tys.all (·[nFixed]! == tys[0]![nFixed]!) do
     nFixed := nFixed + 1

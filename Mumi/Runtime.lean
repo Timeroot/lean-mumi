@@ -100,6 +100,15 @@ theorem alongIdx_heq {I : Sort u} {F : I → Sort v} (motive : (i : I) → F i �
   cases h
   rfl
 
+/-- The motive at an index and a value there is the motive where they are moved to: a cast along
+this is one along an equation of types, which the kernel takes at once where the two are one type
+(a motive into a fixed type), as it does not take `alongIdx`'s match on the equation of indices. -/
+theorem motive_eq_along {I : Sort u} {F : I → Sort v} (motive : (i : I) → F i → Sort w)
+    {i j : I} (e : i = j) {t' : F i} {t : F j} (h : HEq t' t) : motive i t' = motive j t := by
+  subst e
+  cases h
+  rfl
+
 /-- Functions pointwise heterogeneously equal are: the recursion at a nested field under binders,
 `fun x => …` at `toOrig (ofOrig (f x))` and at `f x`. -/
 theorem hfunext {α : Sort u} {β β' : α → Sort v} {f : (a : α) → β a} {g : (a : α) → β' a}

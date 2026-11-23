@@ -560,3 +560,49 @@ inductive Ok : (k : Nat) → V k → Prop where
 end
 
 end PropAtIndexedNestingLower
+
+/-! A constructor with a nested field and a field held over it, `A.box (v : List A)
+(b : B v)`: `b` moves with `v` across the round trip. -/
+
+namespace HeldBeside
+set_option mumi.mahlo false
+
+mumi_spec (simp := [A.rec_box, B.rec_cons, A.casesOn_box])
+mutual
+inductive A : Type where
+  | z : A
+  | box (v : List A) (b : B v) : A
+inductive B : List A → Type where
+  | nil : B []
+  | cons (a : A) (v : List A) (b : B v) : B (a :: v)
+def f : A → Type
+  | .z => Unit
+  | .box v b => g v b
+def g : (v : List A) → B v → Type
+  | _, .nil => Unit
+  | _, .cons a v b => f a × g v b
+end
+
+end HeldBeside
+
+namespace HeldBesideLower
+set_option mumi.mahlo true
+set_option maxRecDepth 8000
+
+mumi_spec (simp := [A.rec_box, B.rec_cons, A.casesOn_box])
+mutual
+inductive A : Type where
+  | z : A
+  | box (v : List A) (b : B v) : A
+inductive B : List A → Type where
+  | nil : B []
+  | cons (a : A) (v : List A) (b : B v) : B (a :: v)
+def f : A → Type
+  | .z => Unit
+  | .box v b => g v b
+def g : (v : List A) → B v → Type
+  | _, .nil => Unit
+  | _, .cons a v b => f a × g v b
+end
+
+end HeldBesideLower

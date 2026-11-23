@@ -645,15 +645,15 @@ end
 
 end PropBesideLower
 
-/-! ## Not yet: a carrier indexed by a nesting in an indexed family -/
+/-! ## A carrier indexed by the nesting
+
+`B : (n : Nat) → Vec A n → Type` is held over the copy as for `List`, the copy at
+`n`, `Vec`'s own index; `B.rec` is Lean's. -/
 
 namespace Held
 set_option mumi.mahlo false
 
-/--
-error: IR prototype does not yet take a carrier indexed by `Vec A n`, a nested application of an indexed family
--/
-#guard_msgs in
+mumi_spec
 mutual
 inductive A : Type where
   | z : A
@@ -667,4 +667,103 @@ def g : (n : Nat) → (v : Vec A n) → B n v → Type
   | _, _, .mk a => f a
 end
 
+/--
+info: @B.rec : {motive_1 : A → Sort u_1} →
+  {motive_2 : (n : Nat) → (a : Vec A n) → B n a → Sort u_1} →
+    motive_1 A.z →
+      ((a : A) → motive_1 a → motive_1 a.s) →
+        ((a : A) → motive_1 a → motive_2 1 (Vec.cons a Vec.nil) (B.mk a)) →
+          {n : Nat} → {a : Vec A n} → (t : B n a) → motive_2 n a t
+-/
+#guard_msgs in #check @B.rec
+
 end Held
+
+namespace HeldLower
+set_option mumi.mahlo true
+set_option maxRecDepth 8000
+
+mumi_spec
+mutual
+inductive A : Type where
+  | z : A
+  | s (a : A) : A
+inductive B : (n : Nat) → Vec A n → Type where
+  | mk (a : A) : B 1 (.cons a .nil)
+def f : A → Type
+  | .z => Unit
+  | .s a => f a
+def g : (n : Nat) → (v : Vec A n) → B n v → Type
+  | _, _, .mk a => f a
+end
+
+end HeldLower
+
+/-! `B` recursive at its own index, and `A` holding a `B` at a `Vec` field.  A field
+of `B.cons` is not read off the point of the fibre as it is for `List` (a `match` in
+an indexed family solves the index by `propext`), so `B`'s case split at `B.cons`
+is an equation, as `A`'s at `A.box` is. -/
+
+namespace HeldRec
+set_option mumi.mahlo false
+
+mumi_spec (simp := [A.rec_box, B.rec_cons, A.casesOn_box, B.casesOn_cons])
+mutual
+inductive A : Type where
+  | z : A
+  | box (n : Nat) (v : Vec A n) (b : B n v) : A
+inductive B : (n : Nat) → Vec A n → Type where
+  | nil : B 0 .nil
+  | cons (n : Nat) (a : A) (v : Vec A n) (b : B n v) : B (n + 1) (.cons a v)
+def f : A → Type
+  | .z => Unit
+  | .box n v b => g n v b
+def g : (n : Nat) → (v : Vec A n) → B n v → Type
+  | _, _, .nil => Unit
+  | _, _, .cons n a v b => f a × g n v b
+end
+
+end HeldRec
+
+namespace HeldRecLower
+set_option mumi.mahlo true
+set_option maxRecDepth 8000
+
+mumi_spec (simp := [A.rec_box, B.rec_cons, A.casesOn_box, B.casesOn_cons])
+mutual
+inductive A : Type where
+  | z : A
+  | box (n : Nat) (v : Vec A n) (b : B n v) : A
+inductive B : (n : Nat) → Vec A n → Type where
+  | nil : B 0 .nil
+  | cons (n : Nat) (a : A) (v : Vec A n) (b : B n v) : B (n + 1) (.cons a v)
+def f : A → Type
+  | .z => Unit
+  | .box n v b => g n v b
+def g : (n : Nat) → (v : Vec A n) → B n v → Type
+  | _, _, .nil => Unit
+  | _, _, .cons n a v b => f a × g n v b
+end
+
+end HeldRecLower
+
+/-! ## Not yet: the family's index at a term other than an earlier index -/
+
+namespace HeldAtTerm
+set_option mumi.mahlo false
+
+/--
+error: IR prototype does not yet take a carrier indexed by `Vec A
+  (n + 1)`, a nested application of an indexed family at `n + 1`, which is no earlier index
+-/
+#guard_msgs in
+mutual
+inductive A : Type where
+  | z : A
+inductive B : (n : Nat) → Vec A (n + 1) → Type where
+  | mk (a : A) : B 0 (.cons a .nil)
+def g : (n : Nat) → (v : Vec A (n + 1)) → B n v → Type
+  | _, _, .mk _ => Unit
+end
+
+end HeldAtTerm

@@ -693,3 +693,34 @@ example (Γ : Ctx) (f : Nat → Ty Γ) (g : (n : Nat) → Ty (.ext Γ (f n))) :
     El Γ (.many Γ f g) = ((n : Nat) → El (.ext Γ (f n)) (g n)) := rfl
 
 end UnderBinderU
+
+/-! ## A member indexed by one declared after it
+
+`B`'s index is a `C`, which the block declares later.  The encoding's recursions run
+through one `brecOn`, each recursor padded to the others' sorts; the arguments they
+share (motives and minor premises) are compared as binders, so the padding goes
+after all of them. -/
+
+namespace IndexedByLater
+set_option mumi.mahlo false
+
+mumi_spec
+mutual
+inductive A : Type where
+  | z : A
+  | box (n : Nat) (v : C n) (b : B n v) : A
+inductive B : (n : Nat) → C n → Type where
+  | nil : B 0 .nil
+  | cons (n : Nat) (a : A) (v : C n) (b : B n v) : B (n + 1) (.cons n a v)
+inductive C : Nat → Type where
+  | nil : C 0
+  | cons (n : Nat) (a : A) (v : C n) : C (n + 1)
+def f : A → Type
+  | .z => Unit
+  | .box n v b => g n v b
+def g : (n : Nat) → (v : C n) → B n v → Type
+  | _, _, .nil => Unit
+  | _, _, .cons n a v b => f a × g n v b
+end
+
+end IndexedByLater

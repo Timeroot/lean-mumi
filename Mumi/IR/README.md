@@ -421,8 +421,10 @@ Current restrictions are explicit:
   also where `Ok`'s own constructors take a nested field (`Ok.tuple (fs : List
   U)`, at `Vec U n` or `List (V k)` as well): its case is moved across the round
   trip as the data's is, and `Ok.casesOn` is cut out of `Ok.rec`.
-  Not yet: a carrier indexed by such a nesting (`B : (n : Nat) → Vec A n →
-  Type`); a
+  A carrier may be indexed by such a nesting at earlier indices (`B : (n : Nat) →
+  Vec A n → Type`); a nested field of its constructors is read through `toOrig`,
+  so its case split there holds by `simp`. Not yet: the family's index there at
+  another term (`Vec A (n + 1)`); a
   proposition indexed by a nesting naming an earlier index (`P : (n : Nat) →
   List (V n) → Prop`), whose recursion is built with the data's, which takes one
   index at a nesting; and `induction` (as for Lean's own nested inductives,
