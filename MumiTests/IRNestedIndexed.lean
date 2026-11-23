@@ -11,7 +11,9 @@ U.nested_Vec_1 (n + 1)`.  What the block gets is what Lean gives: `U.rec` has a
 motive `(a : Nat) → Vec U a → Sort u`, its cases for `Vec.nil` and `Vec.cons`
 bind `{n}` as `Vec.cons` does, and `U.rec_1` enters the recursion at any `Vec U
 a`.  The rule at the constructor with the nested field is an equation, as for any
-nesting; every other rule, and every decoder equation, is `rfl`.
+nesting; every other rule, and every decoder equation, is `rfl`.  A carrier may be
+indexed by such a nesting in turn, `B : (n : Nat) → Vec A n → Type`, and a
+proposition may sit beside one.
 
 `Vec` here is universe polymorphic, as `List` is: one universe up (the upper
 mode) the block's carriers are in `Type 1`.

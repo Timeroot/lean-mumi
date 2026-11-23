@@ -431,3 +431,61 @@ end
 #print axioms Code.rec
 
 end NestedIndexL
+
+/-! ## Not yet
+
+A large proposition whose constructor takes a proof of it at the conclusion's own
+index, or concludes at a constructor holding one: the recursor's rule does not go
+through, and the block is refused, where Lean would take it. -/
+
+namespace LargeAtOwnIndex
+set_option mumi.mahlo false
+
+mumi_spec (rejects)
+mutual
+inductive U : Type where
+  | base : U
+  | pi (a : U) (b : El a → U) (h : Good a) : U
+inductive Good : U → Prop where
+  | mk (a : U) (h : Good a) : Good a
+def El : U → Type
+  | .base => Nat
+  | .pi a b _ => (x : El a) → El (b x)
+end
+
+end LargeAtOwnIndex
+
+namespace LargeAtHolder
+set_option mumi.mahlo false
+
+mumi_spec (rejects)
+mutual
+inductive U : Type where
+  | base : U
+  | suc (a : U) (h : Good a) : U
+inductive Good : U → Prop where
+  | mk (a : U) (k : Good a) (h : Good a) : Good (.suc a k)
+def El : U → Type
+  | .base => Nat
+  | .suc a _ => El a
+end
+
+end LargeAtHolder
+
+/-! A datum no conclusion names, and another field does, sends an induction-induction through the family
+encoding, which wants every binder's type written: `(p)` is declined, and the
+proposition is left with no recursor. -/
+
+namespace UntypedBinder
+
+mumi_spec (xfail := [rec, recOn, casesOn, cases, matching])
+mutual
+inductive C : Type where
+  | nil : C
+  | ext (c : C) (p : Pair c) : C
+inductive Pair : C → Prop where
+  | nil : Pair .nil
+  | cons (t u : C) (p) (hu : Pair u) : Pair (.ext t p)
+end
+
+end UntypedBinder

@@ -6,9 +6,8 @@ import MumiTests.Spec.Harness
 The `Family` path of the IR frontend: carriers indexed by other carriers and by
 decoder values, decoders over indexed carriers, and the equations each of them
 comes with.  Everything here stays at the universe it was written at, on the reflection
-axiom, and every equation is still `rfl` but two at nested indices, which hold by `simp`; what is
-given up is closed normalisation, so the closed checks of the upper file are
-not repeated.  `mumi_spec` checks each block's declarations and rules; what
+axiom, and every equation is still `rfl` unless marked `simp`.  The closed checks of
+the upper file are not repeated.  `mumi_spec` checks each block's declarations and rules; what
 follows a block is what that leaves out.
 -/
 

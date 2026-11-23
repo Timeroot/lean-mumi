@@ -8,16 +8,21 @@ module
 public import Init.Data.Repr
 
 /-!
-# What the encoding refers to at run time
+# What emitted declarations refer to
 
 A data member of an induction-inductive block is a wrapper around its pre-type.
 A class instance for the wrapper is the pre-type's instance read through the
 wrapper's `.val`, which is how `Subtype` gets its instances in core.  Building
 each such instance directly as an `Expr` would repeat the same term per class.
 
-These three functions replace that: an emitted instance is one application of
-one of them.  Each takes the map down to the underlying type, and, where the
-class must also go back, a proof that the map is injective.
+`reprOfVal`, `beqOfVal` and the others like them replace that: an emitted instance
+is one application of one of them.  Each takes the map down to the underlying type,
+and, where the class must also go back, a proof that the map is injective.
+
+The rest is what generated terms and proofs are made with: telling constructors
+apart by their index (`ne_of_ctorIdx`), moving a value or a motive along an equation
+of indices (`alongIdx`, `motive_along`, `motive_eq_along`), and lifting a motive to
+another universe (`Up`).
 -/
 
 public section

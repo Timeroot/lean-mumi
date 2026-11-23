@@ -2,8 +2,11 @@
 
 On the `mahlo-ir` branch, `import Mumi` also enables a syntax-directed IR
 prototype. It shares Mumi's existing `mutual` interceptor. Stock Lean is tried
-first; only the rejection of a block mixing `inductive` and `def` triggers IR
-translation. Ordinary mutual definitions and inductives keep their existing
+first; the rejection of a block mixing `inductive` and `def` triggers IR
+translation. One kind of block without decoders comes here too, at the universe
+written and with no axiom: an induction-induction whose own route leaves a `Prop`
+member with no recursor, a proof there carrying a datum nothing in its conclusion
+vouches for. Other mutual definitions and inductives keep their existing
 elaboration. `set_option mumi.enabled false` disables all Mumi interception.
 
 ## Two representations
@@ -37,19 +40,18 @@ mutual
 end
 
 example (A : Type u) (a : U A) (b : El A a → U A) :
-    El A (U.pi A a b) = ((x : El A a) → El A (b x)) := rfl
+    El A (U.pi a b) = ((x : El A a) → El A (b x)) := rfl
 
 def inhabit (A : Type u) (a₀ : A) (a : U A) : El A a :=
-  U.rec A a₀ (fun _ _ _ ih => fun x => ih x) a
+  U.rec a₀ (fun _ _ _ ih => fun x => ih x) a
 
-example : inhabit Nat 7 (U.pi Nat (U.base Nat) (fun _ => U.base Nat)) 42 = 7 := rfl
-#eval inhabit Nat 7 (U.pi Nat (U.base Nat) (fun _ => U.base Nat)) 42 -- 7
+example : inhabit Nat 7 (U.pi U.base (fun _ => U.base)) (42 : Nat) = (7 : Nat) := rfl
+#eval (inhabit Nat 7 (U.pi U.base (fun _ => U.base)) (42 : Nat) : Nat) -- 7
 
 end MyTypes
 ```
 
-The closed example and `#eval` hold in both modes, in lower mode as
-`inhabit Nat 7 (…) (42 : Nat) = (7 : Nat)` (see below).  In lower mode the
+The closed example and `#eval` hold in both modes.  In lower mode the
 recursion is on each value's well-foundedness along its actual children
 (`IR.Stage.Wf`), built from its fields' own, so it is literal at a closed value,
 and a node hands each child an accessibility proof that matches on a flag in
@@ -69,7 +71,9 @@ Each member gets its named constructors and:
 - `U.recOn`: the major premise precedes the constructor cases;
 - `U.cases` and `U.casesOn`: nonrecursive, dependent case analysis;
 - `@[simp]` decoder equations such as `El_pi`, recursor equations such as
-  `U.rec_pi`, and case equations such as `U.casesOn_pi`.
+  `U.rec_pi`, and case equations such as `U.casesOn_pi`;
+- `U.pi.inj`, `U.pi.injEq`, `U.pi.sizeOf_spec`, `U.ctorIdx` and `U.noConfusion`,
+  as Lean states them.
 
 Shared parameters follow Lean's own convention: the carrier takes them
 explicitly (`U A`), its constructors and eliminators implicitly (`U.pi a b`,
@@ -97,23 +101,18 @@ example (a : IRMutualLower.Ty) : True := by
 ```
 
 The public carriers are definitions, not new kernel inductive declarations.
-General constructor aliases cannot reliably serve as ordinary match patterns.
-Every carrier therefore also gets a dependent one-step view:
+Every carrier has a one-step view (`U.view`, built from `U.casesOn`), and `match`
+goes through it, so a consumer is written as usual, structural recursion included:
 
 ```lean
 -- In the MyTypes namespace from above:
-def top (A : Type u) (a : U A) : Bool :=
-  match U._ir_view A a with
-  | .base => true
-  | .pi _ _ => false
+def rank {A : Type u} (n : Nat) : U A → Nat
+  | .base => n
+  | .pi a _ => rank n a + 1
 ```
 
-This compiles and runs in both modes. The view equations are `rfl`,
-and viewing a node does not recursively traverse its children. Nullary
-upper-mode constructors additionally receive `@[match_pattern]`. There is no
-general match elaborator override, automatic structural-recursion recognition
-for the public carriers, `deriving`, public injectivity API, or `noConfusion`
-wrapper yet; define recursive consumers using `.rec`.
+This compiles and runs in both modes. `contradiction`, `injection`, `cases` and
+the rest work on equations between constructors as they do for an inductive.
 
 ## Indexed carriers, and induction-induction in the same block
 
@@ -203,9 +202,9 @@ Its restrictions, beyond the general ones below:
   Its equations take one pattern per index (`_` or a name) and a constructor
   pattern, read as the next item says.
 - An index domain that mentions a carrier is that carrier applied outright to
-  its indices; `List Ctx` is not one, except for a proposition, which is
-  declared over the copy of the nesting and read back at `ofOrig`
-  (`Good : List Code → Prop`, its `Good []` at the copy's `nil`).  Anything else about a value of carrier
+  its indices, or a nested application (`Good : List Code → Prop`, `B : List U →
+  Type`), which is declared over the copy of the nesting and read back at
+  `ofOrig`, its `Good []` at the copy's `nil`.  Anything else about a value of carrier
   type -- an index, a field, the value a decoder is about -- is read only
   through decoders, so `(h : x = y)` for fields `x y : A` is rejected.
 - An index argument of carrier type is a field, a field applied to its own
@@ -232,13 +231,10 @@ Its restrictions, beyond the general ones below:
   (The hidden fields and these proofs date from when it did not, and could now
   be simplified.)  At an index one constructor deep,
   `E (A.cons x c b d) …`, every equation is `rfl`.
-- When Lean declares the graph block -- no carrier in any arity -- `X.rec` is
-  a kernel recursor application, which the code generator compiles for a single
-  carrier and not for a mutual family; it is then `noncomputable`, and so is
-  what is defined through it.  When `Mumi.IndInd` declares the block, it
-  compiles.
+- `X.rec` compiles whoever declares the graph block: where that is Lean, its kernel
+  recursor gets a copy proven equal to it (`Mumi/CompileRecursors.lean`).
 - A carrier gets a view from its `X.casesOn` (`Mumi.addViewByCases`), so `match` runs
-  through it.  An indexed carrier has no `deriving` yet.
+  through it.
 
 ## Components, and members in different universes
 
@@ -261,9 +257,9 @@ universe each carrier stays where it was written, on one stage engine per
 universe, `A`'s first, `B`'s reading `A`'s raw terms and decoder as values of
 a type already there -- a plain field, with its certificate demanded by `B`'s
 -- and the certificates of all of them in one `mutual` after every engine.
-`B.rec` is then the recursion of `B`'s engine, with no hypothesis at its
-`A`, as one universe up.  (A `mutual` is owed one recursion over all of it;
-`mumi_spec` marks where the split falls short.)
+The encoding then has a recursion per component or engine, with no hypothesis at
+another's carrier, and `Mumi/Displayed.lean` joins them: `A.rec` and `B.rec` are
+one recursion over the block.
 
 ## A `Prop` in the block
 
@@ -271,24 +267,26 @@ A decoder may land in `Prop`, and a constructor may take a proof of it as a
 field: `Inh : U → Prop` below is recursive with `U` and `El`, and `U.pi`
 asks for `Inh a`.  A `Prop` inductive may sit in the same `mutual` too, indexed
 by the carriers and reading the decoders -- `Good` here, with `Fine` mutual
-with it.  Such a member is no part of the induction-recursion, since nothing
-is defined by recursion on a proof, so when nothing else in the block mentions
-it, it is a component of its own, declared right after what it refers to, in
-both modes, with Lean's own recursors.
+with it.  Nothing is defined by recursion on a proof, so such a member is no part
+of the induction-recursion proper, but it is of the block all the same: it goes
+through the encoding with the carriers, and there is one recursor over the data
+and the proofs, whether or not a carrier mentions it.
 
-When a carrier does mention it -- `U.pi (a : U) (b : El a → U) (h : Good a)`,
+The case that needs this is a carrier that does mention it -- `U.pi (a : U) (b : El a → U) (h : Good a)`,
 with `Good : U → Prop` in the block -- the `Prop` member is in the component
-and goes through the encoding with it, one universe up, as the data's
+and goes through the encoding, one universe up, as the data's
 well-formedness: the graph constructors take no proof fields, and after the
 graph block a `mutual` of Lean's own declares, in `Prop`, a predicate over
 every carrier's graph -- a node is well formed when its fields are and the
 proofs the constructor was written with are at hand -- and the `Prop` member
 itself, over the graphs, its fields of carrier type each followed by their
 well-formedness.  The public carrier is the subtype of its graph by the
-predicate.  So `U.rec` is over the data with the proof as a field and no
-hypothesis of its own, and `Good.rec` and `Good.casesOn` are the predicate's
-own, into `Prop`, with hypotheses at its proofs of `Prop` members; `induction`
-and `cases` drive them, and iota is still `rfl`.  A `Prop` constructor may
+predicate.  The encoding's two recursions, over the data and over the proofs, are
+internal (`X._ir_elim_rec`), and the public `U.rec` and `Good.rec` are one joint
+recursion built out of them (`Mumi/Displayed.lean`): a motive per member, `Good`'s
+*displayed*, `motive_2 : (a : U) → motive_1 a → Good a → Prop`, and a hypothesis at
+every field, the proofs included, with iota still `rfl`.  `cases` drives
+`Good.casesOn`.  A `Prop` constructor may
 take a field of carrier type its conclusion does not mention -- the proof
 carries its well-formedness -- which is what lets a `Prop` tie carriers in
 different universes together (`MumiTests/IRUniversesProp.lean`).  One thing
@@ -303,9 +301,13 @@ Lean would let eliminate into any sort -- a syntactic subsingleton, one
 constructor whose fields are proofs or appear in its indices, as `Acc` -- does
 so here too, when it is the block's only proposition: the member is declared
 again on its own after the block (`_ir_P_Large`), Lean's kernel decides, and
-where it allows it `P.rec` and `P.casesOn` are the copy's, through
+where it allows it `P.induct` and `P.casesD` are the copy's, through
 `P.toLarge`/`P.ofLarge`, at the motive read back by proof irrelevance, with
-the rule `P.rec_c` an equation (`MumiTests/IRPropMore.lean`).  A decoder may
+the rule `P.induct_c` an equation (`MumiTests/IRPropMore.lean`); `P.rec` is the
+joint recursion, into `Prop`.  Where such a member's constructor takes a proof of
+the member itself at the conclusion's own index (`Good.mk (a : U) (h : Good a) :
+Good a`), or is at a constructor that holds one (`Good (.suc a k)` with `k : Good
+a`), generation fails.  A decoder may
 recurse over such a member, and over no other one, where equal proofs could
 decode differently; it is defined after the block by that recursor, with its
 equations, and nothing in the block may use it.
@@ -328,8 +330,9 @@ constructor takes each proof where it was written, as a proof of the `Prop`
 member's certificate -- and the `Prop` member is a certificate `_ir_P_Good`
 over the raw halves of its indices, in the one `mutual` with the others.  The
 recursion reads the proofs off the certificate's shape like the fields'
-certificates, `P.rec` and `P.casesOn` come from the certificates' joint
-recursor, and every equation is `rfl` as before.
+certificates, the proofs' own recursion comes from the certificates' joint
+recursor, the public `U.rec` and `P.rec` are joined as above, and every equation is
+`rfl` as before.
 `MumiTests/IRPropSCC.lean` is this block, and an indexed one with a `Prop`
 its carriers need, in both modes.
 
@@ -368,8 +371,8 @@ may be proofs. Function-valued decoder results are supported as well.
 
 Current restrictions are explicit:
 
-- Carriers are nonempty declarations in the same `Type u`, unindexed except in
-  upper mode (see the section above). Their recursive occurrences are direct, functions
+- Carriers are nonempty declarations, indexed or not, in both modes (see the
+  sections above). Their recursive occurrences are direct, functions
   returning a carrier, or nested in an inductive type declared before the block
   (`List U`, `Option (U α)`, `U × U`, one inside another). Negative
   occurrences and carriers in recursive argument domains are rejected.
@@ -423,17 +426,20 @@ Current restrictions are explicit:
   trip as the data's is, and `Ok.casesOn` is cut out of `Ok.rec`.
   A carrier may be indexed by such a nesting at earlier indices (`B : (n : Nat) →
   Vec A n → Type`); a nested field of its constructors is read through `toOrig`,
-  so its case split there holds by `simp`. Not yet: the family's index there at
+  so its case split there holds by `simp`. A constructor may take both a nested
+  field and one held over it (`A.box (v : List A) (b : B v)`), and a nesting may
+  name several of the block's types (`Hom U V n`). Not yet: the family's index there at
   another term (`Vec A (n + 1)`); a
   proposition indexed by a nesting naming an earlier index (`P : (n : Nat) →
   List (V n) → Prop`), whose recursion is built with the data's, which takes one
-  index at a nesting; and `induction` (as for Lean's own nested inductives,
-  `induction … using U.rec` with every motive); each of these is refused with a
-  message saying so. An index every constructor fixes to a field of its own
+  index at a nesting; carriers indexed by nestings landing at different universes;
+  each of these is refused with a message saying so. `induction` with every motive
+  is `induction … using U.rec`, as for Lean's own nested inductives. An index every constructor fixes to a field of its own
   (`V : Nat → Type` with `base (n : Nat) : V n` alone), which Lean promotes to a
   parameter, stays an index in the encoding, and the eliminators are restated in
   Lean's promoted shape (`Mumi.IR.Promote`): `V.rec : {a : Nat} → {motive : V a →
-  Sort u} → motive (V.base a) → (t : V a) → motive t`, its rules `rfl`.
+  Sort u} → motive (V.base a) → (t : V a) → motive t`, its rules `rfl`. Not yet
+  where such a block nests as well.
 - Shared parameters must be typed and repeated identically on all
   declarations, bound as the author wishes: explicit, implicit
   (`inductive U {α : Type}`, which a carrier is then written without inside
@@ -485,8 +491,9 @@ Current restrictions are explicit:
   so that it is read the same where no expected type resolves the dot.
 - Use simple declaration names inside a `namespace`. A documentation comment
   on a member, a constructor or a decoder goes onto the public declaration;
-  attributes, other modifiers, `deriving` and `where` declarations are not yet
-  supported.
+  attributes, other modifiers and `where` declarations are not yet supported. A
+  `deriving` clause on a member takes `Repr`, `BEq`, `Hashable`, `Inhabited` and
+  `Nonempty`, not `DecidableEq`.
 - This is syntax-directed translation, not arbitrary Lean term elaboration:
   opaque binding macros and hidden/aliased recursive occurrences are outside
   its contract. Ordinary lambdas, dependent function types, lets, and matches
@@ -508,7 +515,9 @@ lower-mode blocks may need a higher `maxRecDepth`; tests use 4000–6000.
 
 [Frontend.lean](Frontend.lean) generates ordinary Lean declarations and has them
 elaborated and kernel checked. It does not introduce placeholder axioms, skip
-kernel checking, or use `sorry` or `implemented_by`. Public computational
+kernel checking, or use `sorry`. The lower mode's stage engine runs, at run time, on
+`unsafe` companions wired in by `implemented_by` (`Basic.lean`, `Stages.lean`), and
+so does an eliminator for which no proven copy can be made. Public computational
 definitions are exposed across modern Lean `module` boundaries; the tests
 include a separate importing module.
 
@@ -535,12 +544,14 @@ axiom IR.mahlo.{u} : IR.Reflection.{u,u+1}
 This is an operational Mahlo-style reflection assumption. Its proposed
 set-theoretic justification is not formalized, and kernel checks do not prove
 its consistency. Adding blocks does not add axioms. Generated upper-mode definitions are
-axiom-free; lower-mode definitions use only `IR.mahlo`. As usual, Lean's own
+axiom-free, but for `Quot.sound` where a nesting is under binders; lower-mode
+definitions use `IR.mahlo` and `Quot.sound`. As usual, Lean's own
 automatically generated constructor `injEq` lemmas can use `propext`.
 
 ## Tests
 
-Run `lake test`, or `lake build Mumi MumiTests`.
+Run `lake test`, or `lake build Mumi MumiTests`. Both build modules in parallel and
+some take over 2 GB each; on a small machine build them one at a time.
 
 Most blocks are tested by specification with `mumi_spec`, as the main README's
 "Testing against a specification" describes; for an induction-recursion the
@@ -557,6 +568,11 @@ reject included; `MumiTests/IRFamilyLower.lean` and
 `MumiTests/IRTangle2.lean` and `MumiTests/IRTangle2Lower.lean` add a data
 decoder the rest of the block reads: as a field's type, as the index a
 constructor sits at, and as what two type-valued decoders compute with.
+Others go by feature: `IRNested` and `IRNestedIndexed` (nested occurrences),
+`IRProp`, `IRPropSCC`, `IRPropIndex` and `IRPropMore` (`Prop` members),
+`IRUniverses` and `IRUniversesProp`, `IRParams` and `IRImplicitArgs` (binders),
+`IREquations` and `IRNotation` (what a clause may say), `IRRejection` and
+`IRAxiomAudit`.
 The rest of the `MumiTests/IR*.lean` suite covers both modes, polymorphic universes, two
 carriers with six recursive outputs, dependent type/value outputs, numerical
 branching, multi-argument recursive domains, proof fields, equation-variable

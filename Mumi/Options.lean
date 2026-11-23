@@ -50,5 +50,7 @@ register_option mumi.roundTripRules : Bool := {
 
 register_option mumi.provenRecursors : Bool := {
   defValue := true
-  descr := "compile a kernel recursor by a safe copy defined by structural recursion, proven the     recursor and its `@[csimp]` lemma, where one can be made; when false, only by an unchecked     `unsafe` companion wired in by `implemented_by`"
+  descr := "compile a kernel recursor by a safe copy defined by structural recursion, proven \
+    equal to it and wired in by `@[csimp]`, where one can be made; when false, only by an unchecked \
+    `unsafe` companion wired in by `implemented_by`"
 }

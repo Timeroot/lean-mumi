@@ -11,10 +11,8 @@ in scope -- so there is nothing here whose behaviour could have changed.
 The point of each test is that the *visible* declarations are the ones written,
 that both iota rules hold by `rfl`, and that the result computes.
 
-An unindexed block adds no axiom.  An indexed one adds `propext`: building the
-recursor inverts a proof of an indexed proposition, and Lean's `cases` unifies
-the indices through the `injEq` lemmas, which are proved by `propext`.  It is
-in the recursor, not in anything the recursor is used for.
+Neither an unindexed block nor an indexed one adds an axiom to its recursors, except
+where a test says so.
 -/
 
 /-! ## The motivating block

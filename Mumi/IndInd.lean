@@ -53,10 +53,9 @@ That is a strict improvement wherever it applies.  Each member is a genuine
 `inductive`, with `match`, `deriving`, `injection`, `contradiction` and an
 index-refining `cases`, all of which the erasure costs.  A nesting that mentions
 a sibling is the sibling itself by the time the nesting is read, so no copy is
-made and the kernel denests it.  What is given up is the block's *joint*
-recursor: three separate declarations have three separate recursors, and a
-statement over all of them has to be built in as many steps.  `set_option
-mumi.separate false` keeps the block here and keeps that recursor.
+made and the kernel denests it.  The members' recursors are joined afterwards, so
+that `X.rec` is the recursion over the whole block all the same.  `set_option
+mumi.separate false` keeps the block here instead.
 
 Lean may still refuse a member on its own -- a nesting applied to a
 constructor-local is the usual reason.  The split is therefore tentative, and a
@@ -219,8 +218,9 @@ end
 
 which is a narrow-class induction-inductive block: only the `Prop` members'
 arities mention the block.  `denestRaw` builds it and `prepareCore` lowers it,
-and `Mumi.Declaration` reaches this path only after Lean itself and the
-heterogeneous retry have both failed.  `Mumi.Denest` does the same job for the
+and `Mumi.Declaration` reaches this path after Lean itself has failed, before the
+heterogeneous retry where the bridge over the originals can be built and after it
+where it cannot.  `Mumi.Denest` does the same job for the
 blocks `Mumi.Lowering` takes, but is not reusable here: it rewrites an `Input`
 over member *free variables* and only at the head of an application, whereas here
 the members are constants and a copied constructor can appear in an *index*.
@@ -234,33 +234,26 @@ the copy takes it as a leading field.  Both survive the erasure: by the time
 
 ## What this does not do
 
-* Section `variable`s.
 * An erased field's type may not mention a *data* member as a constant.
   `(h : Fresh x Γ)` is fine, `Fresh x Γ` unfolding to `Fresh._pre x Γ.val`, so
-  erasing it is definitionally invisible; `(h : Γ = Γ')` is not, since `Γ = Γ'`
-  and `Γ.val = Γ'.val` are different propositions and the encoding would have to
-  transport between them.
+  erasing it is definitionally invisible.  `(h : Γ = Γ')` is not itself erasable,
+  but is a nesting, and a block with one is denested first, the copy of the
+  equation a member like any other.
 * A data constructor's field mentioning a `Prop` member must be a proof; that is
   the "narrow" in narrow class.
-* The constructors of a data member that *stayed* are `def`s, so `match` does not
-  work on them.  (A member that left is a real inductive.)  `Mumi.addViews` adds
-  `casesOn`, `recOn`, `ctorIdx`, `noConfusionType` and `noConfusion` under the
-  expected names, stated about the member, and a `Prop` member gets the two
-  eliminators too; `inj` and a `@[simp] injEq` come from
-  `addInjEqs`, and a simproc distinguishes two *different* constructors.  What
-  reduces the equation before it looks does not benefit: `contradiction` and
-  `injection` reach for the `noConfusion` of what the member unfolds to, which is
-  the wrapper's.  A bare `induction` or `cases` does work and names the
-  constructors that were written.  A recursor with a *single* motive is
-  registered as the `induction` tactic's default; a block whose members recurse
-  into each other has one motive per member and stays `using`-only, as in vanilla
-  Lean, so reason with
+* The constructors of a data member that *stayed* are `def`s.  (A member that left
+  is a real inductive.)  `match` goes through the view `Mumi.addViews` gives the
+  member, which brings `casesOn`, `recOn`, `ctorIdx`, `noConfusionType` and
+  `noConfusion` under the expected names too, and a `Prop` member gets the two
+  eliminators; `inj` and a `@[simp] injEq` come from `addInjEqs`, a simproc
+  distinguishes two *different* constructors, and `Mumi.CtorTactics` has
+  `contradiction`, `injection`, `cases` and the like read an equation between
+  constructors.  A bare `induction` or `cases` works and names the constructors
+  that were written, on `X.recD`/`X.recP` and `X.casesD`/`X.casesP`; for the
+  recursion over the whole block use
   `induction Γ using Ctx.rec with | nil => .. | snoc Γ x h ih => ..`.
-* A bare `cases` on a `Prop` member works only where the motive does not depend on
-  the indices; otherwise it fails with "dependent elimination failed", reaching for
-  `Fresh._pre`'s `casesOn`.  Use
-  `induction x, Γ, h using Fresh.rec with | nil .. | snoc ..`, listing the indices
-  as targets.
+* `cases` on a proof of a `Prop` member at a constructor, `h : Ok (.ext c p)`, can
+  fail with "dependent elimination failed", the index being solved at the pre-type.
 * A `Prop` member that joins the recursion over the whole block eliminates into
   `Prop` only, even where its own recursor would eliminate into any sort: its
   hypothesis rides in a bundle beside a data member's, and a bundle holds its

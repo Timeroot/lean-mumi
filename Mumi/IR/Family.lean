@@ -8,14 +8,14 @@ public import Mumi.Displayed
 public section
 
 /-!
-# Induction-induction and induction-recursion together, one universe up
+# Induction-induction and induction-recursion together
 
 `Mumi.IR.Frontend` reads a block of unindexed carriers and their decoders.  This
 module reads the general shape: carriers may be *indexed*, an index domain may
 be another carrier of the block (induction-induction) or a decoder's value
 (a type computed by recursion), and a decoder may recurse over an indexed
-carrier.  Everything is lowered to the *graph* encoding the frontend uses one
-universe up, and the induction-induction that is left after the decoders have
+carrier.  One universe up, everything is lowered to the *graph* encoding the
+frontend uses, described first below, and the induction-induction that is left after the decoders have
 become indices is handed to `Mumi.IndInd` through the ordinary `mutual` command.
 
 ## The encoding
@@ -78,11 +78,21 @@ declared under `_ir_elim_` names (`X._ir_elim_rec`): the public `X.rec` and
 hypothesis at every field, which `Mumi.Displayed` builds out of the two
 (`publishJoint`), or, where it cannot, these restated.
 
-## What is not here yet
+## At the universe written
 
-The carrier lands in `Type (u+1)`; the reflection axiom of `Mumi/IR/Mahlo.lean`
-that keeps it at `Type u` is not wired to this path.  No view, `match`
-rewriting or `deriving`; recursive consumers go through `X.rec`.
+Under `mumi.mahlo` the same block goes through the stage engine on `IR.mahlo`
+instead (`emitLowerPublic`): one signature for all the carriers, certificates
+`_ir_X_Good` over the raw values, and the public carrier the subtype they
+certify.  A `Prop` member is a certificate among them.  `Mumi/IR/README.md`
+describes both.
+
+## Nested occurrences
+
+`denest` rewrites a block with nested occurrences (`List U`, `Vec U n`) into one
+with a copy of each nesting as a carrier, and `emitNestedPublic` states what comes
+out over the originals; with a `Prop` member, `publishNestedJoint` does.
+
+`match` runs through a view made from `X.casesOn` (`Mumi.addViewByCases`).
 -/
 
 namespace Mumi.IndRec.Family

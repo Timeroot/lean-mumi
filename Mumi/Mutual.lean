@@ -33,6 +33,9 @@ For a block mixing plain `inductive` and `def` declarations, stock Lean gets the
 first attempt. Only its mixed-block rejection triggers the IR frontend. The
 `mumi.mahlo` option selects the upper graph (default) or lower reflected carrier.
 IR generation is transactional, including errors reported without exceptions.
+A block of inductives that some other route leaves with a `Prop` member and no
+recursor for it is read again through the IR frontend as well
+(`retryIfWithoutRecursor`).
 
 Otherwise it steps aside for everything except a block of plain `inductive`
 declarations.  `mutual def`, `structure`, `class` and `coinductive` blocks reach
