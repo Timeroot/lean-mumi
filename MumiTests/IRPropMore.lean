@@ -432,16 +432,18 @@ end
 
 end NestedIndexL
 
-/-! ## Not yet
+/-! ### Recursive at its own index
 
 A large proposition whose constructor takes a proof of it at the conclusion's own
-index, or concludes at a constructor holding one: the recursor's rule does not go
-through, and the block is refused, where Lean would take it. -/
+index, or concludes at a constructor holding one, which the shadow keeps at its own
+type beside its own.  Where the code is an index of its own as well (`LargeKept`)
+Lean's rule lets the member eliminate into any sort; where it is only inside the
+constructor (`LargeAtHolder`) it does not. -/
 
 namespace LargeAtOwnIndex
 set_option mumi.mahlo false
 
-mumi_spec (rejects)
+mumi_spec
 mutual
 inductive U : Type where
   | base : U
@@ -453,12 +455,40 @@ def El : U → Type
   | .pi a b _ => (x : El a) → El (b x)
 end
 
+example {motive : (a : U) → Good a → Type}
+    (mk : (a : U) → (h : Good a) → motive a h → motive a (.mk a h)) (a : U) (h : Good a) :
+    Good.induct (motive := motive) mk (.mk a h) = mk a h (Good.induct (motive := motive) mk h) :=
+  Good.induct_mk ..
+
 end LargeAtOwnIndex
+
+namespace LargeAtOwnIndexLower
+set_option mumi.mahlo true
+set_option maxRecDepth 8000
+
+mumi_spec
+mutual
+inductive U : Type where
+  | base : U
+  | pi (a : U) (b : El a → U) (h : Good a) : U
+inductive Good : U → Prop where
+  | mk (a : U) (h : Good a) : Good a
+def El : U → Type
+  | .base => Nat
+  | .pi a b _ => (x : El a) → El (b x)
+end
+
+example {motive : (a : U) → Good a → Type}
+    (mk : (a : U) → (h : Good a) → motive a h → motive a (.mk a h)) (a : U) (h : Good a) :
+    Good.induct (motive := motive) mk (.mk a h) = mk a h (Good.induct (motive := motive) mk h) :=
+  Good.induct_mk ..
+
+end LargeAtOwnIndexLower
 
 namespace LargeAtHolder
 set_option mumi.mahlo false
 
-mumi_spec (rejects)
+mumi_spec
 mutual
 inductive U : Type where
   | base : U
@@ -472,13 +502,108 @@ end
 
 end LargeAtHolder
 
-/-! A datum no conclusion names, and another field does, sends an induction-induction through the family
-encoding, which wants every binder's type written: `(p)` is declined, and the
-proposition is left with no recursor. -/
+namespace LargeAtHolderLower
+set_option mumi.mahlo true
+set_option maxRecDepth 8000
+
+mumi_spec
+mutual
+inductive U : Type where
+  | base : U
+  | suc (a : U) (h : Good a) : U
+inductive Good : U → Prop where
+  | mk (a : U) (k : Good a) (h : Good a) : Good (.suc a k)
+def El : U → Type
+  | .base => Nat
+  | .suc a _ => El a
+end
+
+end LargeAtHolderLower
+
+namespace LargeKept
+set_option mumi.mahlo false
+
+mumi_spec
+mutual
+inductive U : Type where
+  | base : U
+  | suc (a : U) (h : Good a a) : U
+inductive Good : U → U → Prop where
+  | mk (a : U) (k : Good a a) (h : Good a a) : Good a (.suc a k)
+def El : U → Type
+  | .base => Nat
+  | .suc a _ => El a
+end
+
+example {motive : (a b : U) → Good a b → Type}
+    (mk : (a : U) → (k h : Good a a) → motive a a k → motive a a h → motive a (.suc a k) (.mk a k h))
+    (a : U) (k h : Good a a) :
+    Good.induct (motive := motive) mk (.mk a k h) =
+      mk a k h (Good.induct (motive := motive) mk k) (Good.induct (motive := motive) mk h) :=
+  Good.induct_mk ..
+
+end LargeKept
+
+namespace LargeKeptLower
+set_option mumi.mahlo true
+set_option maxRecDepth 8000
+
+mumi_spec
+mutual
+inductive U : Type where
+  | base : U
+  | suc (a : U) (h : Good a a) : U
+inductive Good : U → U → Prop where
+  | mk (a : U) (k : Good a a) (h : Good a a) : Good a (.suc a k)
+def El : U → Type
+  | .base => Nat
+  | .suc a _ => El a
+end
+
+example {motive : (a b : U) → Good a b → Type}
+    (mk : (a : U) → (k h : Good a a) → motive a a k → motive a a h → motive a (.suc a k) (.mk a k h))
+    (a : U) (k h : Good a a) :
+    Good.induct (motive := motive) mk (.mk a k h) =
+      mk a k h (Good.induct (motive := motive) mk k) (Good.induct (motive := motive) mk h) :=
+  Good.induct_mk ..
+
+end LargeKeptLower
+
+/-! Two kept fields, one a function, and a later one over them. -/
+
+namespace LargeKeptFunction
+set_option mumi.mahlo false
+
+mumi_spec
+mutual
+inductive U : Type where
+  | base : U
+  | suc (a : U) (h : Good a a) (f : Nat → Good a a) : U
+inductive Good : U → U → Prop where
+  | mk (a : U) (k : Good a a) (f : Nat → Good a a) (h : Good a (.suc a k f)) : Good a (.suc a k f)
+def El : U → Type
+  | .base => Nat
+  | .suc a _ _ => El a
+end
+
+example {motive : (a b : U) → Good a b → Type}
+    (mk : (a : U) → (k : Good a a) → (f : Nat → Good a a) → (h : Good a (.suc a k f)) →
+      motive a a k → ((n : Nat) → motive a a (f n)) → motive a _ h → motive a _ (.mk a k f h))
+    (a : U) (k : Good a a) (f : Nat → Good a a) (h : Good a (.suc a k f)) :
+    Good.induct (motive := motive) mk (.mk a k f h) =
+      mk a k f h (Good.induct (motive := motive) mk k) (fun n => Good.induct (motive := motive) mk (f n))
+        (Good.induct (motive := motive) mk h) :=
+  Good.induct_mk ..
+
+end LargeKeptFunction
+
+/-! A datum no conclusion names, and another field does, sends an induction-induction
+through the family encoding, which reads types off the syntax: a binder written
+without one, `(p)`, is given the type Lean inferred for it. -/
 
 namespace UntypedBinder
 
-mumi_spec (xfail := [rec, recOn, casesOn, cases, matching])
+mumi_spec
 mutual
 inductive C : Type where
   | nil : C
@@ -489,3 +614,17 @@ inductive Pair : C → Prop where
 end
 
 end UntypedBinder
+
+namespace UntypedBinders
+
+mumi_spec
+mutual
+inductive C (α : Type) : Type where
+  | nil : C α
+  | ext (a : α) (c : C α) (p : Pair α c) : C α
+inductive Pair (α : Type) : C α → Prop where
+  | nil : Pair α .nil
+  | cons (a t) (u : C α) (p q) (hu : Pair α u) (h : Pair α (.ext a t p)) : Pair α (.ext a t q)
+end
+
+end UntypedBinders

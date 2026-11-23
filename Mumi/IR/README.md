@@ -304,10 +304,9 @@ again on its own after the block (`_ir_P_Large`), Lean's kernel decides, and
 where it allows it `P.induct` and `P.casesD` are the copy's, through
 `P.toLarge`/`P.ofLarge`, at the motive read back by proof irrelevance, with
 the rule `P.induct_c` an equation (`MumiTests/IRPropMore.lean`); `P.rec` is the
-joint recursion, into `Prop`.  Where such a member's constructor takes a proof of
-the member itself at the conclusion's own index (`Good.mk (a : U) (h : Good a) :
-Good a`), or is at a constructor that holds one (`Good (.suc a k)` with `k : Good
-a`), generation fails.  A decoder may
+joint recursion, into `Prop`.  A proof of the member that the constructor's own
+conclusion names (`Good (.suc a k)` with `k : Good a`) the copy keeps as it is, beside
+one of its own.  A decoder may
 recurse over such a member, and over no other one, where equal proofs could
 decode differently; it is defined after the block by that recursor, with its
 equations, and nothing in the block may use it.

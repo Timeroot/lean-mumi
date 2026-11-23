@@ -3708,6 +3708,18 @@ private def largeCandidate (b : Block) : Option Nat :=
   | #[j] => if b.members[j]!.ctors.size == 1 then some j else none
   | _ => none
 
+/-- Whether the shadow's constructor keeps field `x` of `Prop` member `j`'s at its own type, a proof
+of the member: what comes after names it, as `Good (.suc a k)` does `k : Good a`, and the shadow is
+no proof of the member yet.  The hypothesis at it is then that of a field of its own at the shadow. -/
+private def keptInShadow (b : Block) (j x : Nat) : Bool :=
+  let c := b.members[j]!.ctors[0]!
+  let f := c.fields[x]!
+  f.target.any (·.1 == j) && (c.pubResult.any (mentionsPrefix · f.name) ||
+    (c.fields.extract (x + 1) c.fields.size).any fun g => mentionsPrefix g.type f.name)
+
+/-- The shadow's own field beside one it keeps. -/
+private def shadowTwin (f : Field) : String := "_ir_large_" ++ f.name.toString
+
 /-- Declares the shadow of `Prop` member `j`, and whether Lean lets it
 eliminate into any sort. -/
 private def declareShadow (b : Block) (j : Nat) : CommandElabM Bool := do
@@ -3716,7 +3728,13 @@ private def declareShadow (b : Block) (j : Nat) : CommandElabM Bool := do
   let sh := shadowName m
   let rename (t : String) := (renameToken t ("@" ++ m.name.toString) ("@" ++ sh)).replace "@@" "@"
   let rename (t : String) := renameToken (rename t) m.name.toString sh
-  let fields ← c.fields.mapM fun f => do return par (f.name.toString ++ " : " ++ rename (← text f.type))
+  let mut fields := #[]
+  for x in [:c.fields.size] do
+    let f := c.fields[x]!
+    if keptInShadow b j x then
+      fields := fields.push (par (f.name.toString ++ " : " ++ (← text f.type)))
+      fields := fields.push (par (shadowTwin f ++ " : " ++ rename (← text f.type)))
+    else fields := fields.push (par (f.name.toString ++ " : " ++ rename (← text f.type)))
   let result ← c.pubResult.mapM text
   let arity ← pubArity b j
   let ty := if arity.isEmpty then "Prop" else "∀ " ++ arity ++ ", Prop"
@@ -3728,13 +3746,25 @@ inductive " ++ sh ++ " " ++ (← carrierParamsDecl b) ++ " : " ++ ty ++ " where\
   let some rec := (← getEnv).find? (ns ++ sh.toName ++ `rec) | return false
   return rec.levelParams.length > ind.levelParams.length
 
-/-- The fields of the single constructor of `Prop` member `j` as the shadow's
-constructor (`toShadow`) or the member's (`!toShadow`) takes them, from the
-other's: a recursive one through `conv`, the others as they are. -/
+/-- The fields of the single constructor of `Prop` member `j` as the member's takes them, from the
+shadow's: a recursive one through `conv`, the others, and one the shadow keeps, as they are. -/
+private def memberFields (b : Block) (j : Nat) (conv : Field → CommandElabM String) : CommandElabM (Array String) := do
+  let c := b.members[j]!.ctors[0]!
+  (Array.range c.fields.size).mapM fun x => do
+    let f := c.fields[x]!
+    if f.target.any (·.1 == j) && !keptInShadow b j x then conv f else return f.name.toString
+
+/-- And as the shadow's takes them, from the member's: one it keeps as it is and through `conv`. -/
 private def shadowFields (b : Block) (j : Nat) (conv : Field → CommandElabM String) : CommandElabM (Array String) := do
   let c := b.members[j]!.ctors[0]!
-  c.fields.mapM fun f => do
-    if f.target.any (·.1 == j) then conv f else return f.name.toString
+  let mut out := #[]
+  for x in [:c.fields.size] do
+    let f := c.fields[x]!
+    if !f.target.any (·.1 == j) then out := out.push f.name.toString
+    else
+      if keptInShadow b j x then out := out.push f.name.toString
+      out := out.push (← conv f)
+  return out
 
 /-- The equivalence with the shadow, and the eliminators into any sort. -/
 private def emitLarge (b : Block) (j : Nat) : CommandElabM Unit := do
@@ -3752,6 +3782,11 @@ private def emitLarge (b : Block) (j : Nat) : CommandElabM Unit := do
   let ihNames := recursive.map (ihVar ·.name)
   -- one way by the member's own recursion into `Prop`, the other by the shadow's
   let toFields ← shadowFields b j fun f => pure (ihVar f.name)
+  let fromFields ← memberFields b j fun f => pure (ihVar f.name)
+  -- the shadow's fields, as its cases bind them
+  let shadowNames := (Array.range c.fields.size).flatMap fun x =>
+    let f := c.fields[x]!
+    if keptInShadow b j x then #[f.name.toString, shadowTwin f] else #[f.name.toString]
   emit ("theorem " ++ m.name.toString ++ ".toLarge " ++ pubPs ++ " " ++ arityI ++ " " ++ self ++ " : " ++ shadowAt idx ++ " := " ++
     app ("@" ++ elimName b.forProp m "rec")
       (pa ++ #[untypedLambda (idx ++ #["_"]) (shadowAt idx),
@@ -3759,21 +3794,23 @@ private def emitLarge (b : Block) (j : Nat) : CommandElabM Unit := do
   emit ("theorem " ++ m.name.toString ++ ".ofLarge " ++ pubPs ++ " " ++ arityI ++ " (_ir_self : " ++ shadowAt idx ++ ") : " ++ typeAt b j idx ++ " := " ++
     app ("@" ++ sh ++ ".rec")
       (pa ++ #[untypedLambda (idx ++ #["_"]) (typeAt b j idx),
-        untypedLambda (fieldNames c ++ ihNames) (ctorApp b j 0 toFields)] ++ idx ++ #["_ir_self"]))
+        untypedLambda (shadowNames ++ ihNames) (ctorApp b j 0 fromFields)] ++ idx ++ #["_ir_self"]))
   -- the eliminators: the shadow's at the motive read back through `ofLarge`
   let mot := "{motive : ∀ " ++ (← pubArity b j) ++ " (_ir_self : " ++ typeAt b j idx ++ "), Sort _ir_elim}"
   let back := untypedLambda (idx ++ #["_ir_h"]) (app "motive" (idx ++ #[app (m.name.toString ++ ".ofLarge") #["_ir_h"]]))
-  let ofFields ← shadowFields b j fun f => lambda f.domain (app (m.name.toString ++ ".ofLarge") #[applyDomain f.name.toString f.domain])
+  let ofFields ← memberFields b j fun f => lambda f.domain (app (m.name.toString ++ ".ofLarge") #[applyDomain f.name.toString f.domain])
   let minorName := propMinor b j 0
-  let recMinor := untypedLambda (fieldNames c ++ ihNames) (app ("@" ++ minorName) (ofFields ++ ihNames))
+  let recMinor := untypedLambda (shadowNames ++ ihNames) (app ("@" ++ minorName) (ofFields ++ ihNames))
   let toMajor := app (m.name.toString ++ ".toLarge") #["_ir_self"]
   emitDef (elimAttrs (b.forProp false) "@[elab_as_elim, induction_eliminator] ") (elimName (b.forProp false) m "rec" ++ " " ++ pubPs ++ " " ++ mot ++ " " ++
     (← propMinorPub b j 0 true "motive") ++ " " ++ arityI ++ " " ++ self ++ " : " ++ app "motive" (idx ++ #["_ir_self"]) ++ " := " ++
     app ("@" ++ sh ++ ".rec") (pa ++ #[back, recMinor] ++ idx ++ #[toMajor]))
   emitDef (elimAttrs (b.forProp false) "@[elab_as_elim, cases_eliminator] ") (elimName (b.forProp false) m "casesOn" ++ " " ++ pubPs ++ " " ++ mot ++ " " ++ arityI ++ " " ++ self ++ " " ++
     (← propMinorPub b j 0 false "motive") ++ " : " ++ app "motive" (idx ++ #["_ir_self"]) ++ " := " ++
-    app ("@" ++ sh ++ ".casesOn") (pa ++ #[back] ++ idx ++ #[toMajor, untypedLambda (fieldNames c) (app ("@" ++ minorName) ofFields)]))
-  -- the rule: the shadow's at the constructor, the major a proof of it like any other
+    app ("@" ++ sh ++ ".casesOn") (pa ++ #[back] ++ idx ++ #[toMajor, untypedLambda shadowNames (app ("@" ++ minorName) ofFields)]))
+  -- the rule: the shadow's at the constructor.  In two steps, each `rfl`: the recursion at any proof is
+  -- the shadow's at any of its, one being any other, and the shadow's own rule at its constructor (a rewrite of
+  -- the major would take any proof at that index for it, a recursive field's among them)
   let result ← c.pubResult.mapM text
   let recAt (i : Array String) (t : String) := app ("@" ++ elimName (b.forProp false) m "rec") (pa ++ #["motive", minorName] ++ i ++ #[t])
   let mut ihs := #[]
@@ -3783,10 +3820,13 @@ private def emitLarge (b : Block) (j : Nat) : CommandElabM Unit := do
     ihs := ihs.push (← lambda f.domain (recAt (← args.mapM text) (applyDomain f.name.toString f.domain)))
   let toShadow ← shadowFields b j fun f => lambda f.domain (app (m.name.toString ++ ".toLarge") #[applyDomain f.name.toString f.domain])
   let lhs := recAt result (ctorApp b j 0 (fieldNames c))
+  let shMk := app ("@" ++ sh ++ "." ++ c.name.toString) (pa ++ toShadow)
   emit ("theorem " ++ elimName (b.forProp false) m "rec" ++ "_" ++ c.name.toString ++ " " ++ ps ++ " " ++ mot ++ " " ++
     (← propMinorPub b j 0 true "motive") ++ " " ++ (← fieldsDecl c) ++ " : " ++ lhs ++ " = " ++ app ("@" ++ minorName) (fieldNames c ++ ihs) ++
-    " := by\n  unfold _root_." ++ ((← getCurrNamespace) ++ (elimName (b.forProp false) m "rec").toName).toString ++ "\n  rw [show " ++ app (m.name.toString ++ ".toLarge") #[ctorApp b j 0 (fieldNames c)] ++
-    " = " ++ app ("@" ++ sh ++ "." ++ c.name.toString) (pa ++ toShadow) ++ " from rfl]")
+    " := by\n  have _ir_h : ∀ (_ir_w : " ++ typeAt b j (result.map par) ++ ") (_ir_z : " ++ shadowAt (result.map par) ++ "), " ++
+    recAt (result.map par) "_ir_w" ++ " = " ++
+    app ("@" ++ sh ++ ".rec") (pa ++ #[back, recMinor] ++ result.map par ++ #["_ir_z"]) ++ " := fun _ _ => rfl" ++
+    "\n  exact (_ir_h " ++ ctorApp b j 0 (fieldNames c) ++ " " ++ shMk ++ ").trans rfl")
 
 /-- `s` with each call of decoder `d` at a recursive field `f` (or `f` applied)
 read as `f`'s hypothesis (applied the same). -/

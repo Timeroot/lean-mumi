@@ -749,9 +749,7 @@ not used.
   nothing else mentions it either, any element will do. Otherwise the block is read
   again through the induction–recursion encoding (`Mumi/IR/Family.lean`, at the
   universe written and with no axiom), whose proofs carry the field's
-  well-formedness, and gets its one recursion that way. That reader wants every
-  binder's type written: with `(p)` for `(p : Pair t)` it declines, and the block
-  is left with no recursor at its `Prop` members.
+  well-formedness, and gets its one recursion that way.
 * Two `Prop` members each in the other's arity are out of scope, and that is all
   that is left of the restriction. No member of a mutual inductive may appear in
   another's arity, but nothing says the propositions have to be *one* mutual

@@ -118,11 +118,62 @@ meta def leftWithoutRecursor (elems : Array Syntax) : CommandElabM Bool := do
     if isProp && !env.contains (mem ++ `rec) then return true
   return false
 
+/-- The constructors' binders that `elems` writes without a type, `(p)`, with the types Lean inferred
+for them when the block was read before: the IR frontend reads types off the syntax.  One it cannot
+place is left as it is. -/
+meta def withBinderTypes (elems : Array Syntax) : CommandElabM (Array Syntax) := do
+  let ns ← getCurrNamespace
+  elems.mapM fun e => do
+    unless e[1].isOfKind ``Lean.Parser.Command.«inductive» do return e
+    let mem := ns ++ e[1][1][0].getId
+    let cs ← e[1][4].getArgs.mapM fun c => do
+      let bs := c[4][0].getArgs
+      let untyped (b : Syntax) : Bool :=
+        b.isIdent || (b.isOfKind ``Lean.Parser.Term.explicitBinder ||
+          b.isOfKind ``Lean.Parser.Term.implicitBinder ||
+          b.isOfKind ``Lean.Parser.Term.strictImplicitBinder) && b[2].getNumArgs == 0
+      unless bs.any untyped do return c
+      let some info := (← getEnv).find? (mem ++ c[3].getId) | return c
+      -- each binder's type, by name where the name is one binder's alone
+      let types : Array (Name × Term) ← liftTermElabM <|
+        withOptions (fun o => (o.setBool `pp.fieldNotation false).setBool `pp.proofs true) do
+          Meta.forallTelescope info.type fun xs _ => do
+            let names ← xs.mapM fun x => return (← x.fvarId!.getDecl).userName
+            let mut out := #[]
+            for x in xs, n in names do
+              if n.hasMacroScopes || (names.filter (· == n)).size != 1 then continue
+              let ty ← instantiateMVars (← Meta.inferType x)
+              out := out.push (n, ← PrettyPrinter.delab ty)
+            return out
+      let mut bs' := #[]
+      for b in bs do
+        unless untyped b do
+          bs' := bs'.push b
+          continue
+        let ids := if b.isIdent then #[b] else b[1].getArgs
+        let tys := ids.map fun x => (types.find? (·.1 == x.getId)).map (·.2)
+        if tys.any (·.isNone) then
+          bs' := bs'.push b
+          continue
+        for x in ids, ty? in tys do
+          let some ty := ty? | continue
+          -- read back from its text, as the rest of the block is syntax as written
+          let ty ← IndRec.parseTerm (← IndRec.text ty)
+          let x : Ident := ⟨x⟩
+          let ty : Term := ⟨ty⟩
+          let b' ← if b.isOfKind ``Lean.Parser.Term.implicitBinder then `(bracketedBinder| {$x : $ty})
+            else if b.isOfKind ``Lean.Parser.Term.strictImplicitBinder then `(bracketedBinder| ⦃$x : $ty⦄)
+            else `(bracketedBinder| ($x : $ty))
+          bs' := bs'.push b'.raw
+      return c.setArg 4 (c[4].setArg 0 (c[4][0].setArgs bs'))
+    return e.setArg 1 (e[1].setArg 4 (e[1][4].setArgs cs))
+
 /-- What a block that `leftWithoutRecursor` is read as instead, from the state `before` it was read;
 what it was read as stands if that does not go through. -/
 meta def retryIfWithoutRecursor (before : Command.State) (elems : Array Syntax) : CommandElabM Unit := do
   unless ← leftWithoutRecursor elems do return
   let after ← get
+  let elems ← try withBinderTypes elems catch _ => pure elems
   set before
   let nmsgs := before.messages.reportedPlusUnreported.size
   let isInd (e : Syntax) := e[1].isOfKind ``Lean.Parser.Command.«inductive»
