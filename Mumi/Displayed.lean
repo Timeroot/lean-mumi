@@ -60,9 +60,9 @@ function into the data at an index (`Ok : (Nat → T) → Prop`) has its values 
 
 What this does not reach, the caller publishing its own eliminators instead
 (`publish`): such a datum with no such induction and no such element, or mentioned by
-another field; a field named twice whose member's recursion is higher order, where
-`G` is functional only up to `funext`; and a field named in a constructor nested
-inside another index.
+another field; and a field named in a constructor nested inside another index.
+A field named twice whose member's recursion is higher order (`E.refl (a : A) :
+E a a`), where `G` is functional only up to `funext`, costs `Quot.sound`.
 
 Everything is assembled as terms and checked by the kernel alone: the
 statements unfold (`G` at a constructor) only definitionally, and for a block
@@ -628,6 +628,32 @@ private def Ctx.firstOrder (c : Ctx) : MetaM (Array Nat) := do
     q := q'
   return q
 
+/-- Every data member: those `G` is functional at, up to `funext`. -/
+private def Ctx.dataMembers (c : Ctx) : MetaM (Array Nat) :=
+  return (Array.range c.inp.members.size).filter fun k => !c.inp.members[k]!.prop
+
+/-- `x = y` for two values of a data field, the hypothesis' type `d` being `∀ dom, M args (f dom)`:
+pointwise, by `uniq args dom`, and by `funext` over `dom`. -/
+private def equalAt (d x y fx fy : Expr) (uniq : Array Expr → Array Expr → MetaM Expr) : MetaM Expr := do
+  forallTelescope d fun dom body => do
+    let args := (← whnfCore body).getAppArgs
+    let mut pf := mkAppN (← uniq args dom) #[mkAppN x dom, mkAppN y dom, mkAppN fx dom, mkAppN fy dom]
+    let mut lhs := mkAppN x dom
+    let mut rhs := mkAppN y dom
+    for z in dom.reverse do
+      let α ← inferType z
+      let β ← inferType lhs
+      let f := (← mkLambdaFVars #[z] lhs)
+      let g := (← mkLambdaFVars #[z] rhs)
+      let fn (e : Expr) : Expr := match e with
+        | .lam n t b _ => .lam n t b .default
+        | e => e
+      pf := mkApp5 (mkConst ``funext [← getLevel α, ← getLevel β]) α (fn (← mkLambdaFVars #[z] β)) (fn f) (fn g)
+        (fn (← mkLambdaFVars #[z] pf))
+      lhs := f.eta
+      rhs := g.eta
+    return pf
+
 /-- `UNIQ` for the members of `scope` in `q`: `G x r → G x r' → r = r'`, the
 others at `True`. -/
 private def Ctx.addUniq (c : Ctx) (scope q : Array Nat) : MetaM Unit := do
@@ -661,11 +687,10 @@ private def Ctx.addUniq (c : Ctx) (scope q : Array Nat) : MetaM Unit := do
         let some di := datas.idxOf? pos | return none
         let y := acc1[pos]!
         let fy := facts1[di]!
-        let args := (← whnfCore d).getAppArgs
-        let uniq := match ihAt.find? (·.1 == f) with
-          | some (_, ih) => mkApp4 ih x y fact fy
-          | none => mkAppN (c.aux j "UNIQ") (args ++ #[x, y, fact, fy])
-        return some (y, uniq, fy)
+        let eq ← equalAt d x y fact fy fun args dom => return match ihAt.find? (·.1 == f) with
+          | some (_, ih) => mkAppN ih dom
+          | none => mkAppN (c.aux j "UNIQ") args
+        return some (y, eq, fy)
       destructFrom c m fs r' goal hook hr' mty kinds.toList #[] #[] fun _ _ e2 => do
         -- `r = m fs acc₁` and `r' = m fs acc₂`, the two the same but for proofs
         mkEqTrans e1 (← mkEqSymm e2)
@@ -867,13 +892,11 @@ private partial def Ctx.lemMinor (c : Ctx) (props : Array Nat) (j ci : Nat) (mty
               let ks ← known.get
               let some y ← valueOf c.inp c.minorOf (ks.map fun (t, y, _) => (t, y)) a' | return none
               let fy ← proveG c (ks.map fun (_, y, fy) => (y, fy)) y
-              let args := (← whnfCore d).getAppArgs
-              return some (y, mkAppN (c.aux kd.member "UNIQ") (args ++ #[x, y, fact, fy]), fy)
+              return some (y, ← equalAt d x y fact fy fun args _ => return mkAppN (c.aux kd.member "UNIQ") args, fy)
             match (← known.get).find? (·.1 == a') with
             | some (_, y, fy) =>
               unless c.uniq.contains kd.member do gap m!"a field named twice, of `{c.inp.members[kd.member]!.name}`"
-              let args := (← whnfCore d).getAppArgs
-              return some (y, mkAppN (c.aux kd.member "UNIQ") (args ++ #[x, y, fact, fy]), fy)
+              return some (y, ← equalAt d x y fact fy fun args _ => return mkAppN (c.aux kd.member "UNIQ") args, fy)
             | none =>
               known.modify (·.push (a', x, fact))
               return none
@@ -1308,14 +1331,14 @@ private def Ctx.addRecs (c : Ctx) : MetaM Unit := do
     else addDef name c.lps type value
 
 /-- Build the joint recursor of a block, or say why it cannot be. -/
-private def build (inp : Input) : MetaM Unit := withSpec inp fun c => do
+private def build (inp : Input) (higher := false) : MetaM Unit := withSpec inp fun c => do
   -- the data's recursions, in the order the frontend declared them
   let mut scopes : Array (Array Nat) := #[]
   for k in [:inp.members.size] do
     let m := inp.members[k]!
     if !m.prop && !scopes.contains m.scope then scopes := scopes.push m.scope
   for scope in scopes do c.addGraph scope
-  let q ← c.firstOrder
+  let q ← if higher then c.dataMembers else c.firstOrder
   for scope in scopes do
     if scope.any q.contains then c.addUniq scope q
   let c := { c with uniq := q }
@@ -1330,13 +1353,13 @@ private def build (inp : Input) : MetaM Unit := withSpec inp fun c => do
   c.addRecs
 
 /-- As `build`, by the frontend's induction over everything: a datum no index names. -/
-private def buildAll (inp : Input) : MetaM Unit := withSpec inp fun c => do
+private def buildAll (inp : Input) (higher := false) : MetaM Unit := withSpec inp fun c => do
   let mut scopes : Array (Array Nat) := #[]
   for k in [:inp.members.size] do
     let m := inp.members[k]!
     if !m.prop && !scopes.contains m.scope then scopes := scopes.push m.scope
   for scope in scopes do c.addGraph scope
-  let q ← c.firstOrder
+  let q ← if higher then c.dataMembers else c.firstOrder
   for scope in scopes do
     if scope.any q.contains then c.addUniq scope q
   let c := { c with uniq := q }
@@ -1999,47 +2022,39 @@ private def publishAround (inp : Input) : MetaM Unit := do
       markElabAsElim (m.name ++ `recD) (induction := true)
       tagElim (m.name ++ `cases)
 
+/-- Build the joint recursor, then run `around`; whether it could be built, the environment as it
+was when it could not.  The ways it is tried: by the recursion over the proofs, or by the frontend's
+induction over everything where there is one; and with `funext` only where neither does without. -/
+private def buildAnyway (inp : Input) (around : MetaM Unit) : MetaM Bool := do
+  let env ← getEnv
+  for higher in [false, true] do
+    try
+      build inp higher
+      around
+      return true
+    catch e =>
+      setEnv env
+      trace[Mumi] "{e.toMessageData}"
+    if env.contains (inp.elim 0 "recAll") then
+      try
+        buildAll inp higher
+        around
+        return true
+      catch e =>
+        setEnv env
+        trace[Mumi] "by the induction over everything: {e.toMessageData}"
+  return false
+
 /-- Build the joint recursor under the public names `X.rec`, out of the
 recursions the members name; whether it could be, the environment as it was
 when it could not. -/
-def buildJoint (inp : Input) : MetaM Bool := do
-  let env ← getEnv
-  try
-    build inp
-    return true
-  catch e =>
-    setEnv env
-    trace[Mumi] "{e.toMessageData}"
-    unless env.contains (inp.elim 0 "recAll") do return false
-    try
-      buildAll inp
-      return true
-    catch e' =>
-      setEnv env
-      trace[Mumi] "by the induction over everything: {e'.toMessageData}"
-      return false
+def buildJoint (inp : Input) : MetaM Bool := buildAnyway inp (pure ())
 
 /-- Publish the block's eliminators: the joint recursor where it can be built,
 the frontend's own otherwise. -/
 def publish (inp : Input) : MetaM Unit := do
-  let env ← getEnv
-  let first ← try
-      build inp
-      publishAround inp
-      pure none
-    catch e =>
-      setEnv env
-      pure (some e)
-  let some e := first | return
-  if (← getEnv).contains (inp.elim 0 "recAll") then
-    try
-      buildAll inp
-      publishAround inp
-      return
-    catch e' =>
-      setEnv env
-      trace[Mumi] "by the induction over everything: {e'.toMessageData}"
-  trace[Mumi] "{e.toMessageData}; the frontend's own eliminators are published"
-  publishOwn inp
+  unless ← buildAnyway inp (publishAround inp) do
+    trace[Mumi] "no joint recursor: the frontend's own eliminators are published"
+    publishOwn inp
 
 end Mumi.Displayed
