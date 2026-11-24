@@ -511,9 +511,8 @@ end NestedIndexAtIndexField
 -- the same copy reached from a field elsewhere in the block, over the fibre at its index
 namespace NestedIndexAtIndexBeside
 -- Lean promotes `n` to a parameter, through the nesting as well (`List (R n)` at every
--- occurrence); a nested block's eliminators are not restated so yet (`Mumi.IR.Promote` takes
--- blocks with no nesting), so they keep the index
-mumi_spec (simp := [V.rec_many, V.casesOn_many]) (xfail := [rec, recOn, casesOn, sizeOf, rules])
+-- occurrence)
+mumi_spec (simp := [V.rec_many, V.casesOn_many])
 mutual
 inductive V : Nat → Type where
   | base (n : Nat) : V n
@@ -529,10 +528,8 @@ end NestedIndexAtIndexBeside
 /-! ### An index every constructor fixes to a field of its own
 
 Lean promotes such an index to a parameter, `V.rec : {a : Nat} → {motive :
-V a → Sort u} → …`.  The encoding keeps it an index (its own inductives are
-declared with `inductive.autoPromoteIndices` off), declares its eliminators
-under `_ir_unpromoted_` names, and restates them in Lean's promoted shape
-(`Mumi.IR.Promote`): the index a parameter, each motive and minor premise at it. -/
+V a → Sort u} → …`.  The block is read with it a
+parameter (`Mumi.IR.FixedIndices`), which a constructor binds explicitly, as written. -/
 
 namespace PromotableIndex
 mumi_spec

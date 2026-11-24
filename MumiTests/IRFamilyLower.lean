@@ -449,9 +449,8 @@ end NestedIndexAtIndexField
 
 namespace NestedIndexAtIndexBeside
 -- Lean promotes `n` to a parameter, through the nesting as well (`List (R n)` at every
--- occurrence); a nested block's eliminators are not restated so yet (`Mumi.IR.Promote` takes
--- blocks with no nesting), so they keep the index
-mumi_spec (simp := [V.rec_many, V.casesOn_many]) (xfail := [rec, recOn, casesOn, sizeOf, rules])
+-- occurrence)
+mumi_spec (simp := [V.rec_many, V.casesOn_many])
 mutual
 inductive V : Nat → Type where
   | base (n : Nat) : V n

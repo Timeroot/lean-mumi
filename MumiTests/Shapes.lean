@@ -652,16 +652,15 @@ denesting does instead is copy the whole family *indexed by* `n` -- one copy
 standing for `WFTree (R 0)`, `WFTree (R 1)` and the rest at once -- and hand each
 constructor of the copy the `n` it belongs to as a leading field.
 
-Every motive below is then indexed by `n`, and none of the copies is visible:
-the recursor is stated over `WFTree`, `Tree` and `Tree.WF` themselves.
+Here `n` is fixed besides, so it is a parameter (`MumiTests/FixedIndices.lean`)
+and no index of the copies at all.  None of the copies is visible: the recursor is stated over `WFTree`, `Tree` and `Tree.WF` themselves.
 -/
 
 namespace IdxW
 
 -- Lean promotes `n` to a parameter, through the nesting as well (`List (R n)` at every
--- occurrence); a nested block's eliminators are not restated so yet (`Mumi.IR.Promote` takes
--- blocks with no nesting), so they keep the index
-mumi_spec (simp := [R.rec_mk, R.rec_1_mk, R.rec_2_node, R.casesOn_mk]) (xfail := [rec, recOn, casesOn, sizeOf, rules])
+-- occurrence)
+mumi_spec (simp := [R.rec_mk, R.rec_1_mk, R.rec_2_node, R.casesOn_mk])
 inductive R : Nat → Type where
   | tip (n : Nat) : R n
   | mk (n : Nat) (x : WFTree (R n)) : R n
@@ -676,12 +675,12 @@ def wrap (x : WFTree (R n)) : R n := .mk n x
 
 /-- How many `R`s there are. -/
 def size : R n → Nat :=
-  R.rec (motive_1 := fun _ _ => Nat) (motive_2 := fun _ _ => Nat)
-    (motive_3 := fun _ _ => Nat) (motive_4 := fun _ _ _ _ => True)
-    (fun _ => 1) (fun _ _ ih => 1 + ih)
-    (fun _ _ _ ih _ => ih)
-    (fun _ => 0) (fun _ _ _ _ iha ihl ihr => iha + ihl + ihr)
-    (fun _ => trivial) (fun _ _ _ _ _ _ _ _ _ _ _ => trivial)
+  R.rec (motive_1 := fun _ => Nat) (motive_2 := fun _ => Nat)
+    (motive_3 := fun _ => Nat) (motive_4 := fun _ _ _ => True)
+    1 (fun _ ih => 1 + ih)
+    (fun _ _ ih _ => ih)
+    0 (fun _ _ _ iha ihl ihr => iha + ihl + ihr)
+    trivial (fun _ _ _ _ _ _ _ _ _ _ => trivial)
 
 example : size (.tip 3) = 1 := rfl
 example : size (wrap (lift (.tip 3))) = 2 := rfl

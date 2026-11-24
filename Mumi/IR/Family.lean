@@ -2,6 +2,7 @@ module
 
 public import Lean
 public import Mumi.IR.Frontend
+public import Mumi.IR.FixedIndices
 public import Mumi.Options
 public import Mumi.Displayed
 
@@ -232,12 +233,6 @@ def Block.graphLevel (b : Block) (m : Member) : String :=
 /-- The eliminator prefix the block being elaborated is given: `_nested_` while
 a denesting is. -/
 initialize nestedPrefix : IO.Ref String ← IO.mkRef ""
-
-/-- Blocks whose eliminators were declared under `_ir_unpromoted_` names, to be restated with
-their first indices as parameters (`Mumi.IR.Promote`): the members, the number of parameters,
-the number of indices promoted.  Each eliminator is `(unpromoted, public, case split?)`; the
-recursors are listed in their motives' order. -/
-initialize promotions : IO.Ref (Array (Array (Name × Name × Bool) × Array Name × Nat × Nat)) ← IO.mkRef #[]
 
 /-- Whether a block of inductives alone is this encoding's too: one whose well-formedness has to be
 one `mutual` with its proofs, which only this encoding has it as (`Mumi.IndInd`'s routing says when). -/
@@ -3980,39 +3975,6 @@ def isIndexed (elems : Array Syntax) : CommandElabM Bool := do
     if hasImplicit e then return true
   return false
 
-/-- How many leading indices Lean would promote to parameters (`inductive.autoPromoteIndices`):
-a prefix of those that, in every constructor of every member, are the constructor's own field at
-their place, passed along unchanged at every recursive field, at one type throughout.  Read off
-the syntax; a block with a `Prop` member, a nesting or an index of carrier type promotes none. -/
-private def promotable (b : Block) : CommandElabM Nat := do
-  unless inductive.autoPromoteIndices.get (← getOptions) do return 0
-  if b.members.isEmpty || b.members.any (·.prop) then return 0
-  if b.members.any fun m => m.pubIndices.size != m.indices.size then return 0
-  let some first := b.members[0]? | return 0
-  let text (s : Syntax) : String := ((s.reprint.getD "").trimAscii.toString)
-  let isName (s : Syntax) (n : Name) : Bool := s.isIdent && s.getId == n
-  let mut k := 0
-  repeat
-    let some ix := first.indices[k]? | break
-    let ok := b.members.all fun m => (m.indices[k]?.any fun x =>
-        x.member.isNone && text x.type == text ix.type) &&
-      m.ctors.all fun c =>
-        c.lower.isNone && (c.fields[k]?.any fun f =>
-          f.target.isNone && f.value.isNone && f.domain.isEmpty && text f.type == text ix.type &&
-          (c.result[k]?.any (isName · f.name)) &&
-          (c.fields.extract 0 k).all (fun g => g.target.isNone) &&
-          c.fields.all fun g => match g.target with
-            | some (_, args) => args[k]?.any (isName · f.name)
-            | none => true)
-    unless ok do break
-    k := k + 1
-  return k
-
-/-- Whether a denested block's eliminators are restated over promoted indices: not yet, as the
-facts read off them after (the `casesOn` rules over the copies, the view, the measure,
-injectivity) do not take the promoted shape. -/
-private def promoteNested : Bool := true
-
 def elaborate (elems : Array Syntax) : CommandElabM Unit := do
   let b ← readBlock elems
   let b := { b with elimPrefix := ← nestedPrefix.get }
@@ -4022,18 +3984,6 @@ def elaborate (elems : Array Syntax) : CommandElabM Unit := do
   let b := if internalFor b (← jointMembers.get).isSome then { b with internal := true, elimPrefix := "_ir_elim_" } else b
   -- with nothing to decode, the written universe is where the graph is, and no reflection is asked for
   let b := { b with atWritten := (← carriersHere.get) && b.decoders.isEmpty }
-  -- indices Lean would promote: the eliminators are declared under `_ir_unpromoted_` names and
-  -- restated over the promoted ones once the block is (`Mumi.IR.Promote`)
-  let b ← do
-    if !b.elimPrefix.isEmpty || b.internal then pure b else
-    let p ← promotable b
-    if p == 0 then pure b else
-    let ns ← getCurrNamespace
-    let mems := b.members.map (ns ++ ·.name)
-    let elims := mems.map (fun m => (m ++ `_ir_unpromoted_rec, m ++ `rec, false)) ++
-      mems.map (fun m => (m ++ `_ir_unpromoted_casesOn, m ++ `casesOn, true))
-    promotions.modify (·.push (elims, mems.map (· ++ `rec), b.params.size, p))
-    pure { b with elimPrefix := "_ir_unpromoted_" }
   if mumi.mahlo.get (← getOptions) && !b.atWritten then
     elaborateLower { b with lower := true } order
     return
@@ -5682,28 +5632,9 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
   -- with a `Prop` member these are the recursion over the data, which the block's own is built
   -- out of (`publishNestedJoint`)
   let hasProp := b.members.any (·.prop)
-  -- indices Lean promotes: the eliminators under `_ir_unpromoted_` names, restated over the
-  -- promoted ones afterwards (`Mumi.IR.Promote`); not yet where a member is held at a nesting
-  let held := (List.range b.members.size).any fun k => !(heldAt k).isEmpty
-  -- (off for now: past the eliminators, the `casesOn` rules over the copies, the view, the
-  -- measure and injectivity are read off the public `casesOn` and `rec`, and none takes the
-  -- promoted shape yet; `Mumi.IR.Promote` itself restates a nested block's `rec`, `rec_k` and
-  -- `casesOn`)
-  let p ← if !promoteNested || hasProp || held || !dn.heldProps.isEmpty then pure 0 else promotable b
-  let up := if p > 0 then "_ir_unpromoted_" else ""
   let recOf (k : Nat) : String := match copyOf k with
-    | some i => first ++ (if hasProp then "._data_rec_" else "." ++ up ++ "rec_") ++ toString (i + 1)
-    | none => ((heldName k).getD b.members[k]!.name).toString ++ (if hasProp then "._data_rec" else "." ++ up ++ "rec")
-  if p > 0 then
-    let ns ← getCurrNamespace
-    let written := (List.range b.members.size).toArray.filter fun k => (copyOf k).isNone
-    let mems := written.map fun k => ns ++ b.members[k]!.name
-    let nests := (List.range dn.nestings.size).toArray.map fun i =>
-      (ns ++ (first ++ "._ir_unpromoted_rec_" ++ toString (i + 1)).toName, ns ++ (first ++ ".rec_" ++ toString (i + 1)).toName)
-    let elims := mems.map (fun m => (m ++ `_ir_unpromoted_rec, m ++ `rec, false)) ++
-      nests.map (fun (s, d) => (s, d, false)) ++
-      mems.map (fun m => (m ++ `_ir_unpromoted_casesOn, m ++ `casesOn, true))
-    promotions.modify (·.push (elims, mems.map (· ++ `rec) ++ nests.map (·.2), b.params.size, p))
+    | some i => first ++ (if hasProp then "._data_rec_" else ".rec_") ++ toString (i + 1)
+    | none => ((heldName k).getD b.members[k]!.name).toString ++ (if hasProp then "._data_rec" else ".rec")
   let copyName (i : Nat) := dn.nestings[i]!.copy.toString
   let orig (i : Nat) := par dn.nestings[i]!.orig
   -- the original at the copy's index arguments `as`, `List (V m)`
@@ -6371,8 +6302,8 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
         (← pubArity b k (implicit := true)) ++ " (_ir_self : " ++ typeAt b k idx ++ ") " ++ join cminors ++ " : " ++
         app "motive" (idx ++ #["_ir_self"]))) ++ " := " ++ body))
       continue
-    emitDef (if up.isEmpty then "@[elab_as_elim, cases_eliminator] " else "@[elab_as_elim] ")
-      (renameMotive (motive b k) (m.name.toString ++ "." ++ up ++ "casesOn " ++ pubPs ++ " " ++ mot ++ " " ++
+    emitDef "@[elab_as_elim, cases_eliminator] "
+      (renameMotive (motive b k) (m.name.toString ++ ".casesOn " ++ pubPs ++ " " ++ mot ++ " " ++
       (← pubArity b k (implicit := true)) ++ " (_ir_self : " ++ typeAt b k idx ++ ") " ++ join cminors ++ " : " ++
       app "motive" (idx ++ #["_ir_self"]) ++ " := " ++
       app ("@" ++ elimName b m "casesOn") (pa ++ #["motive"] ++ idx ++ #["_ir_self"] ++ cargs)))
@@ -6651,12 +6582,28 @@ inductive that names them, at any universe. -/
 partial def elaborateAny (elems : Array Syntax) : CommandElabM Unit := do
   let elems ← Family.normalizeSorts elems
   let elems ← Family.promoteParams elems
+  -- an index Lean would promote is a parameter, unless the block does not go through so
+  if (← Family.nestedPrefix.get).isEmpty && (← paramNames.get).isEmpty then
+    if let some (fixed, names) ← fixedIndices elems then
+      let saved ← get
+      try
+        paramNames.set names
+        elaborateRead fixed
+        return
+      catch e =>
+        trace[Mumi.ir] "not with its fixed indices as parameters: {e.toMessageData}"
+        set saved
+      finally paramNames.set #[]
+  elaborateRead elems
+where
+ /-- A block as it is read. -/
+ elaborateRead (elems : Array Syntax) : CommandElabM Unit := do
   -- a nested occurrence: the block with copies, then its API over the originals
   if (← Family.nestedPrefix.get).isEmpty then
     if let some dn ← Family.denest elems then
       Family.nestedPrefix.set "_nested_"
       try
-        elaborateAny dn.elems
+        elaborateRead (← Family.promoteParams (← Family.normalizeSorts dn.elems))
         Family.emitNestedPublic dn
       finally Family.nestedPrefix.set ""
       return
@@ -6720,8 +6667,7 @@ partial def elaborateAny (elems : Array Syntax) : CommandElabM Unit := do
     let members := perm.map fun k =>
       { ms[k]! with scope := ms[k]!.scope.map fun j => (perm.idxOf? j).getD j }
     liftTermElabM <| Mumi.Displayed.publish { numParams := np, members, internal := "_ir_elim_" }
-where
-  elaborateGroup (comp : Array Syntax) (joint : Bool) : CommandElabM Unit := do
+ elaborateGroup (comp : Array Syntax) (joint : Bool) : CommandElabM Unit := do
     let isInductive (e : Syntax) := e[1].isOfKind ``Parser.Command.«inductive»
     let inductives := comp.filter isInductive
     let props ← inductives.filterM isPropInductive

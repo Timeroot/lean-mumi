@@ -386,6 +386,62 @@ def domainNames (xs : Array Name) (avoid : Array Name) : Array Name := Id.run do
     out := out.push n
   return out
 
+/-- The name inside the block of the `k`-th index read as a parameter (`Mumi.IR.FixedIndices`). -/
+def fixedName (k : Nat) : Name := Name.mkSimple ("mumi_param_" ++ toString k)
+
+/-- What each declaration calls the indices read as parameters, and how a constructor or a decoder
+binds them; under `anonymous`, what any other does: `none` for an index written as an arrow. -/
+abbrev ParamNames := Array (Name × Array (Option Name × Option BinderInfo))
+
+/-- The names for the block being elaborated. -/
+initialize paramNames : IO.Ref ParamNames ← IO.mkRef #[]
+
+/-- The declaration `stx` with the indices read as parameters under the names it is to have: a
+constructor's or a decoder's are its author's, any other's the arity's, as Lean names them, an
+arrow's `a` no name that can be written, as in what Lean declares, and so too one that something
+else in it goes by. -/
+private def nameParams (stx : Syntax) : CommandElabM Syntax := do
+  let table ← paramNames.get
+  let some (_, shown) := table.find? (·.1.isAnonymous) | return stx
+  -- the lower mode declares some by `raw_def n`, which holds its name outright
+  let declId := (findKind #[``Parser.Command.declId] stx).orElse fun _ =>
+    (findKind #[`Mumi.IR.rawDef] stx).map fun d => mkNullNode #[d[2]]
+  let own := declId.bind fun id =>
+    -- a denested block declares some under a hidden name first, `_nested_c`
+    let shownName := id[0].getId.components.foldl (init := Name.anonymous) fun n c =>
+      let s := c.toString
+      n ++ Name.mkSimple (if s.startsWith "_nested_" then (s.drop "_nested_".length).toString else s)
+    table.find? fun (n, _) => !n.isAnonymous && n == shownName
+  let main := (← getEnv).mainModule
+  let used := identsOf stx
+  let news := (Array.range shown.size).map fun k => match own with
+    | some (_, ns) => match ns[k]? with
+      | some (some n, i) => (n, i)
+      | _ => (addMacroScope main `a (reservedMacroScope + k), none)
+    | none => match shown[k]?.bind (·.1) with
+      | some n => (if used.any (n.isPrefixOf ·) then addMacroScope main n (reservedMacroScope + k) else n, none)
+      | none => (addMacroScope main `a (reservedMacroScope + k), none)
+  let rename (n : Name) : Option (Name × Option BinderInfo) := (Array.range shown.size).findSome? fun k =>
+    if n == fixedName k then news[k]?
+    else if (fixedName k).isPrefixOf n then
+      news[k]?.map fun (m, i) =>
+        let v := extractMacroScopes m
+        ({ v with name := n.replacePrefix (fixedName k) v.name }.review, i)
+    else none
+  let rec go (s : Syntax) : Syntax := match s with
+    | .ident info raw n _ => match rename n with
+      | some (m, _) => .ident info raw m []
+      | none => s
+    | .node info k args =>
+      let args := args.map go
+      let bound := s[1].getArgs
+      let info? := if bound.size == 1 && bound[0]!.isIdent then (rename bound[0]!.getId).bind (·.2) else none
+      if k == ``Parser.Term.implicitBinder && info? == some .default then
+        .node info ``Parser.Term.explicitBinder #[mkAtom "(", args[1]!, args[2]!, mkNullNode, mkAtom ")"]
+      else .node info k args
+    | s => s
+  return go stx
+
 /-- A declaration as Lean's own would read: a public one's binders, and an
 eliminator's universes, named as Lean names them; and the section's universes
 it lists itself. -/
@@ -407,6 +463,7 @@ def emit (s : String) : CommandElabM Unit := do
   let .ok template := Parser.runParserCategory (← getEnv) `command "@[expose] def _ir_expose_template := 0"
     | throwError "IR frontend could not parse its exposure attribute"
   let stx := if (← getEnv).header.isModule then exposeDefs stx template[0][1] else stx
+  let stx ← nameParams stx
   let n := (← get).messages.reportedPlusUnreported.size
   try
     if stx.isOfKind ``Parser.Command.universe then
