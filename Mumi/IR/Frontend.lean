@@ -416,7 +416,8 @@ def emit (s : String) : CommandElabM Unit := do
     else
       let opts (o : Options) := (o.setBool `linter.unusedVariables false).setBool `linter.unusedSimpArgs false
       withScope (fun sc => { sc with opts := opts sc.opts, levelNames := sc.levelNames.filter (!listed.contains ·) }) do
-        elabCommand stx
+        -- recording nothing for the editor: its positions are the generated text's, not the file's
+        withEnableInfoTree false <| elabCommand stx
   catch e => throwError "While generating IR declaration:\n{s}\n{← e.toMessageData.toString}"
   let errors := ((← get).messages.reportedPlusUnreported.toList.drop n).filter (·.severity == .error)
   unless errors.isEmpty do
