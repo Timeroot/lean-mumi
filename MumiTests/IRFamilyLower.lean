@@ -517,12 +517,12 @@ def f : (b : B A.nil) → Type
   | .mk a => Nat
 end
 
--- a field of carrier type is read only through decoders
+-- a field of carrier type is read only through decoders (or an equation: `MumiTests/IREquality.lean`)
 reject_ir "only through their decoders" in
 mutual
 inductive A : Type where
   | nil : A
-  | mk (x y : A) (h : x = y) : A
+  | mk (x y : A) (h : x ≠ y) : A
 inductive B : A → Type where
   | mk (a : A) : B a
 def f : A → Type

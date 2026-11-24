@@ -1058,9 +1058,10 @@ private partial def rebuildPi (held : Array (Name × Name)) (motives : Array Exp
 
 /--
 `dst` as `src` stated over the originals: `src` is the lowering's `mutualRec`
-for a member or a copy, its component universes all `u`. -/
-partial def restateOverOriginals (held : Array (Name × Name)) (blockLps : List Name) (src dst : Name) :
-    MetaM Unit := do
+for a member or a copy, its component universes all `u`.  `done` are the recursions
+restated already, which a displayed motive is at the values of. -/
+partial def restateOverOriginals (held : Array (Name × Name)) (blockLps : List Name) (src dst : Name)
+    (mark := true) (done : Array (Name × Name) := #[]) : MetaM Unit := do
   let info ← getConstInfo src
   let u := elimLevelName blockLps
   let lvls := info.levelParams.map fun l => if blockLps.contains l then Level.param l else .param u
@@ -1101,9 +1102,21 @@ partial def restateOverOriginals (held : Array (Name × Name)) (blockLps : List 
           for x in xs do
             if let some (_, _, toO) ← bridgeAt? (← inferType x) then args := args.push (mkApp toO x)
             else args := args.push x
+          if args == xs then return y
           mkLambdaFVars xs (mkAppN y args)
         go (b.instantiate1 img) (news.push y) (images.push img)
     | body =>
+      -- a value a motive displays is the recursion's at a datum: the restated one's, at what was put
+      -- for each of its arguments here
+      let env ← getEnv
+      let body := body.replace fun e => do
+        let .const n _ := e.getAppFn | none
+        let (_, pub) ← done.find? (·.1 == n)
+        let ci ← env.find? pub
+        let args := e.getAppArgs
+        let mut k := 0
+        while k < args.size && k < images.size && args[k]! == images[k]! do k := k + 1
+        some (mkAppN (mkConst pub (ci.levelParams.map Level.param)) (news.extract 0 k ++ args.extract k args.size))
       let body ← overOriginals held (← Core.betaReduce body)
       let value := mkAppN (mkConst src lvls) images
       return (← mkForallFVars news body, ← mkLambdaFVars news value)
@@ -1111,8 +1124,30 @@ partial def restateOverOriginals (held : Array (Name × Name)) (blockLps : List 
   -- as the writer reads it; and a block of propositions eliminates into `Prop`, with no universe
   let type ← publicize type
   let lps := if type.hasLevelParam && (collectLevelParams {} type).params.contains u then u :: blockLps else blockLps
-  addDef dst lps type value (compile := false)
-  markElabAsElim dst
+  if ← isProp type then addDecl (.thmDecl { name := dst, levelParams := lps, type, value })
+  else addDef dst lps type value (compile := false)
+  if mark then markElabAsElim dst
+
+/-- The constructor `c`, with fields at `Prop` copies, as `pub`: taking the originals, and packing
+what it is handed. -/
+partial def restateCtor (c pub : Name) : MetaM Unit := do
+  let ci ← getConstInfo c
+  let us := ci.levelParams.map Level.param
+  let rec build (ty : Expr) (news args : Array Expr) : MetaM (Expr × Expr) := do
+    match ty with
+    | .forallE n d b bi =>
+      if let some (orig, ofO, _) ← bridgeAt? d then
+        withLocalDecl n bi orig fun y =>
+          build (b.instantiate1 (mkApp ofO y)) (news.push y) (args.push (mkApp ofO y))
+      else
+        withLocalDecl n bi d fun y => build (b.instantiate1 y) (news.push y) (args.push y)
+    | body => return (← mkForallFVars news body, ← mkLambdaFVars news (mkAppN (mkConst c us) args))
+  let (type, value) ← build ci.type #[] #[]
+  let type ← publicize type
+  if ← isProp type then addDecl (.thmDecl { name := pub, levelParams := ci.levelParams, type, value })
+  else
+    addDef pub ci.levelParams type value (some .abbrev)
+    setReducibleAttribute pub
 
 /--
 For an aliased block whose `Prop` copies have their bridge: the writer's
@@ -1128,21 +1163,7 @@ partial def publishOverOriginals (written : Array Name) : MetaM Unit := do
       unless env.contains pub do held := held.push (c, pub)
   if held.isEmpty then return
   -- the constructors, each at the originals, packing what it is handed
-  for (c, pub) in held do
-    let ci ← getConstInfo c
-    let us := ci.levelParams.map Level.param
-    let rec build (ty : Expr) (news args : Array Expr) : MetaM (Expr × Expr) := do
-      match ty with
-      | .forallE n d b bi =>
-        if let some (orig, ofO, _) ← bridgeAt? d then
-          withLocalDecl n bi orig fun y =>
-            build (b.instantiate1 (mkApp ofO y)) (news.push y) (args.push (mkApp ofO y))
-        else
-          withLocalDecl n bi d fun y => build (b.instantiate1 y) (news.push y) (args.push y)
-      | body => return (← mkForallFVars news body, ← mkLambdaFVars news (mkAppN (mkConst c us) args))
-    let (type, value) ← build ci.type #[] #[]
-    addDef pub ci.levelParams (← publicize type) value (some .abbrev)
-    setReducibleAttribute pub
+  for (c, pub) in held do restateCtor c pub
   -- the recursions, the members' and then the copies' in the lowering's order
   let mut lps : List Name := []
   for m in written do

@@ -1997,7 +1997,7 @@ private def publishOwn (inp : Input) : MetaM Unit := do
       markElabAsElim (m.name ++ `casesOn) (induction := false)
 
 /-- Everything else under the public names, around the joint recursor. -/
-private def publishAround (inp : Input) : MetaM Unit := do
+def publishAround (inp : Input) : MetaM Unit := do
   for k in [:inp.members.size] do
     let m := inp.members[k]!
     tagElim (m.name ++ `rec)

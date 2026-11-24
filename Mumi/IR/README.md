@@ -206,7 +206,12 @@ Its restrictions, beyond the general ones below:
   Type`), which is declared over the copy of the nesting and read back at
   `ofOrig`, its `Good []` at the copy's `nil`.  Anything else about a value of carrier
   type -- an index, a field, the value a decoder is about -- is read only
-  through decoders, so `(h : x = y)` for fields `x y : A` is rejected.
+  through decoders.  The exception is an equation, `(h : x = t)` for a field `x`
+  of carrier type and any index term `t`: it is a nesting of the block in `Eq`, whose
+  motive the recursor displays (`motive_2 : (x : A) → motive_1 x → (a : A) → motive_1 a →
+  x = a → Prop`); not yet beside another nested occurrence, or where the carriers split
+  into several components.  One universe up the recursor takes `Quot.sound`, for `funext`,
+  where the carrier has a higher-order field (`MumiTests/IREquality.lean`).
 - An index argument of carrier type is a field, a field applied to its own
   binders, or a constructor application (written `Ctx.ext Γ A` or `.ext Γ A`).
   A constructor application whose argument is a function field applied to a

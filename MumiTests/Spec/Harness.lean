@@ -375,7 +375,8 @@ private def nestedHead? (members : Array Name) (params : Array Expr) (t : Expr) 
       unless params.contains (mkFVar y) do todo := todo.push y
   let lctx ← getLCtx
   let sorted := (locals.qsort fun a b => (lctx.get! a).index < (lctx.get! b).index).map mkFVar
-  mkLambdaFVars sorted n
+  -- the binders' universes too: one nesting met twice is one target
+  instantiateMVars (← mkLambdaFVars sorted n)
 
 /-- A nested target's application, under its locals' binders. -/
 private def nestedBody : Expr → Expr

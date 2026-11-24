@@ -3895,6 +3895,110 @@ private def unnamedDatum (b : Block) : Bool :=
   b.members.any fun m => m.prop && m.ctors.any fun c => c.fields.any fun f =>
     (dataTarget b f).isSome && !c.result.any (mentions · #[f.name])
 
+/-! ## Equations between carriers
+
+A field `(h : x = y)` between values of a carrier `A` nests the block inside `Eq`, and is read as
+any nesting is, through a copy: a `Prop` member `E : A → A → Prop` with `refl (x : A) : E x x`
+(`denestEquations`).  The block is elaborated with that, the constructors that take an equation under
+hidden names, and what is published is stated over `=`: `E x y` and `x = y` are one another by
+`E.ofOrig` and `E.toOrig`, and being propositions, to the kernel a statement over one is a statement
+over the other read through them (`Mumi.restateOverOriginals`).  The recursor's motive at `Eq` is
+displayed, as at any `Prop` member: `motive_2 : (x : A) → motive_1 x → (a : A) → motive_1 a → x = a →
+Prop`.  Its minor premise names `x` twice, so where `A` has a higher-order field the recursor takes
+`funext` (`Mumi.Displayed`). -/
+
+/-- What `denestEquations` did to a block: the copies of `Eq`, each with the carrier it is at, and
+the constructors with an equation, declared as `_nested_c`. -/
+structure Equations where
+  copies : Array (Name × Name)
+  ctors : Array (Name × Name)
+  deriving Inhabited
+
+/-- The equations of the block being elaborated, until its recursor is published. -/
+initialize equations : IO.Ref (Option Equations) ← IO.mkRef none
+
+open Lean.Meta in
+/-- The block `inp` published over the equations `eqs`, the copies of `Eq` being members of it. -/
+private def publishOverEquations (eqs : Equations) (ns : Name) (inp : Mumi.Displayed.Input)
+    (eqns : Array (Name × Name)) : TermElabM Unit := do
+  let hide (n : Name) : Name := n.getPrefix ++ Name.mkSimple ("_nested_" ++ n.getString!)
+  let np := inp.numParams
+  let isCopy (n : Name) : Bool := eqs.copies.any fun (e, _) => ns ++ e == n
+  -- `E x y` and `x = y`
+  for (e, _) in eqs.copies do
+    let e := ns ++ e
+    let info ← getConstInfo e
+    let us := info.levelParams.map mkLevelParam
+    let (ofT, ofV, toT, toV) ← forallTelescope info.type fun xs _ => do
+      let x := xs[xs.size - 2]!
+      let a := xs[xs.size - 1]!
+      let ex := mkAppN (Lean.mkConst e us) xs
+      let eq ← mkEq x a
+      let front := xs.pop
+      let refl := mkAppN (Lean.mkConst (e ++ `refl) us) front
+      let ofV ← withLocalDeclD `h eq fun h => do
+        let mot ← mkLambdaFVars #[a] ex
+        mkLambdaFVars (xs.push h) (← mkEqNDRec mot refl h)
+      let toV ← withLocalDeclD `h ex fun h => do
+        let ci ← getConstInfo (e ++ `_ir_elim_casesOn)
+        let lvls := ci.levelParams.map fun l => if info.levelParams.contains l then mkLevelParam l else .zero
+        let cases := mkAppN (Lean.mkConst ci.name lvls) (xs.extract 0 np)
+        let .forallE _ mty _ _ ← whnf (← inferType cases) | throwError "`{ci.name}` has no motive"
+        let mot ← forallTelescope mty fun zs _ => do
+          mkLambdaFVars zs (← mkEq zs[zs.size - 3]! zs[zs.size - 2]!)
+        -- the minor premise is first or last, as the eliminator is into `Prop` or any sort
+        let mut e := mkApp cases mot
+        let mut rest := ((xs.extract np xs.size).push h).toList
+        for _ in [:xs.size - np + 2] do
+          let .forallE _ d _ _ ← whnf (← inferType e) | throwError "`{ci.name}` takes too little"
+          let atMajor ← match rest with
+            | y :: _ => Lean.Meta.isDefEq d (← inferType y)
+            | [] => pure false
+          if atMajor then
+            e := mkApp e rest.head!
+            rest := rest.tail!
+          else
+            e := mkApp e (← forallTelescope d fun zs _ => do mkLambdaFVars zs (← mkEqRefl zs.back!))
+        mkLambdaFVars (xs.push h) e
+      return (← mkForallFVars xs (← mkArrow eq ex), ofV, ← mkForallFVars xs (← mkArrow ex eq), toV)
+    for (s, type, value) in [(`ofOrig, ofT, ofV), (`toOrig, toT, toV)] do
+      Lean.addDecl (.thmDecl { name := e ++ s, levelParams := info.levelParams, type, value })
+  -- the constructors, each taking the equation
+  let held := eqs.ctors.map fun (m, c) => (hide (ns ++ m ++ c), ns ++ m ++ c)
+  for (h, pub) in held do Mumi.restateCtor h pub
+  -- the recursion over the copies, and that over the equations
+  let levels ← inp.members.foldlM (init := []) fun ls m => do
+    return (← getConstInfo m.name).levelParams.foldl (fun ls l => if ls.contains l then ls else ls ++ [l]) ls
+  let written := inp.members.filter (!isCopy ·.name)
+  let some first := written[0]? | return
+  let copyAt (n : Name) : Nat := ((eqs.copies.findIdx? fun (e, _) => ns ++ e == n).getD 0) + 1
+  let over := { inp with members := inp.members.map fun m => { m with
+    out := m.name ++ `_copy_rec
+    minorNames := m.ctors.map fun c =>
+      let s := c.getString!
+      Name.mkSimple (if s.startsWith "_nested_" then (s.drop "_nested_".length).toString else s) } }
+  unless ← Mumi.Displayed.buildJoint over do
+    throwError "IR prototype could not build the recursor over the equations between carriers"
+  let mut done := #[]
+  for m in inp.members.filter (!·.prop) ++ inp.members.filter (·.prop) do
+    let src := m.name ++ `_copy_rec
+    let dst := if isCopy m.name then first.name ++ Name.mkSimple ("rec_" ++ toString (copyAt m.name)) else m.name ++ `rec
+    Mumi.restateOverOriginals held levels src dst (done := done)
+    done := done.push (src, dst)
+  -- the one-motive eliminators, under a prefix of their own
+  for m in written do
+    for s in ["rec", "casesOn", "_prop_casesOn", "recD", "cases"] do
+      let src := m.name ++ Name.mkSimple (inp.internal ++ s)
+      if (← getEnv).contains src then
+        Mumi.restateOverOriginals held levels src (m.name ++ Name.mkSimple ("_eq_elim_" ++ s)) (mark := false)
+  Mumi.Displayed.publishAround { inp with members := written, internal := "_eq_elim_" }
+  -- the decoders' equations
+  for (src, dst) in eqns do
+    if (← getEnv).contains src then
+      Mumi.restateOverOriginals held levels src dst (mark := false)
+      let simpAttr ← ofExcept <| getAttributeImpl (← getEnv) `simp
+      simpAttr.add dst default .global
+
 /-- The block's public eliminators, out of the encoding's own. -/
 private def publishJoint (b : Block) : CommandElabM Unit := do
   let ns ← getCurrNamespace
@@ -3927,7 +4031,18 @@ private def publishJoint (b : Block) : CommandElabM Unit := do
     let members := members.map fun m => { m with scope := m.scope.map (· + acc.size) }
     jointMembers.set (some (acc ++ members, b.params.size))
     return
-  liftTermElabM <| Mumi.Displayed.publish { numParams := b.params.size, members, internal := "_ir_elim_" }
+  let inp : Mumi.Displayed.Input := { numParams := b.params.size, members, internal := "_ir_elim_" }
+  if let some eqs ← equations.get then
+    equations.set none
+    let eqns := b.decoders.flatMap fun d => b.members[d.target]!.ctors.filterMap fun c =>
+      let s := c.name.toString
+      if s.startsWith "_nested_" then
+        some (ns ++ Name.mkSimple (d.name.toString ++ "_" ++ s),
+          ns ++ Name.mkSimple (d.name.toString ++ "_" ++ (s.drop "_nested_".length).toString))
+      else none
+    liftTermElabM <| publishOverEquations eqs ns inp eqns
+    return
+  liftTermElabM <| Mumi.Displayed.publish inp
 
 /-- Lower mode, end to end: one stage engine per universe, in order, the
 certificates of every member in one `mutual` after them all, and the
@@ -4401,6 +4516,99 @@ private partial def renameHidden (ctors : Array (Name × Name)) (decoders : Arra
   else match s with
     | .node info k xs => .node info k (xs.map (renameHidden ctors decoders))
     | _ => s
+
+/-- The block with each equation between values of a carrier, `(h : x = y)` in a constructor, at the
+copy of `Eq` there, a `Prop` member (see "Equations between carriers"); nothing where there is none. -/
+def denestEquations (elems : Array Syntax) : CommandElabM (Option (Array Syntax × Equations)) := do
+  let carriers := elems.filter (·[1].isOfKind ``Parser.Command.«inductive»)
+  let some first := carriers[0]? | return none
+  let names := carriers.map (·[1][1][0].getId)
+  let (ps, _) ← signature first[1][2]
+  let explicit := (ps.filter (·.info == .default)).map (·.name.toString)
+  let np := explicit.size
+  let mut copies : Array (Name × Name) := #[]
+  let mut decls : Array String := #[]
+  let mut ctors : Array (Name × Name) := #[]
+  let paramsDecl := String.intercalate " " (first[1][2][0].getArgs.map fun x => (x.reprint.getD "").trimAscii.toString).toList
+  let mut out := #[]
+  for e in elems do
+    let d := e[1]
+    unless d.isOfKind ``Parser.Command.«inductive» do
+      out := out.push e
+      continue
+    let mut cs := #[]
+    for c in d[4].getArgs do
+      let (bs, result) ← signature c[4]
+      let (tail, _) ← telescope result bs.size
+      let fields := bs ++ tail
+      -- the carrier a field is of, and its arguments
+      let carrierOf (s : Syntax) : Option (Name × Array Syntax) := do
+        let s := unparen s
+        guard s.isIdent
+        let f ← fields.find? (·.name == s.getId)
+        let (h, args) := unapp f.type
+        guard (h.isIdent && names.contains h.getId)
+        return (h.getId, args)
+      let mut found : Array (Name × String) := #[]
+      for f in fields do
+        let ty := unparen f.type
+        unless ty.isOfKind `«term_=_» do continue
+        let some (a, args) := carrierOf ty[0] | continue
+        -- the copy at that carrier, made at the first equation there
+        let copy := Name.mkSimple ("_nested_Eq_" ++ a.toString)
+        unless copies.any (·.1 == copy) do
+          let some ce := carriers.find? (·[1][1][0].getId == a) | continue
+          let (_, arity) ← signature ce[1][2]
+          let (idx, _) ← telescope arity
+          -- an index goes by what the field has for it, as a copy indexed by a field's name is
+          let given := args.extract np args.size
+          let fresh := domainNames (idx.map (·.name)) (names ++ ps.map (·.name))
+          let idxNames := (fresh.zip given).map fun (n, g) => if (unparen g).isIdent then (unparen g).getId else n
+          let pairs := (idx.map (·.name)).zip (idxNames.map fun n => (mkIdent n).raw)
+          let idxDecl ← (idx.zip idxNames).mapM fun (x, n) => do
+            return "(" ++ n.toString ++ " : " ++ (← text (subst x.type pairs)) ++ ")"
+          let at_ := app a.toString (explicit ++ idxNames.map (·.toString))
+          let x := (unparen ty[0]).getId.toString
+          let self := app copy.toString (explicit ++ idxNames.map (·.toString) ++ #[x, x])
+          decls := decls.push ("inductive " ++ copy.toString ++ " " ++ paramsDecl ++ " : " ++
+            String.join (idxDecl.map (· ++ " → ")).toList ++ "(" ++ x ++ " : " ++ at_ ++ ") → " ++ at_ ++
+            " → Prop where\n  | refl " ++ join idxDecl ++ " (" ++ x ++ " : " ++ at_ ++ ") : " ++ self)
+          copies := copies.push (copy, a)
+        let to ← text ty[2]
+        let here := app copy.toString ((← args.mapM fun x => do
+            let t ← text x
+            return if (unparen x).isIdent then t else par t) ++
+          #[(unparen ty[0]).getId.toString, par to])
+        found := found.push (f.name, here)
+      if found.isEmpty then
+        cs := cs.push c
+        continue
+      ctors := ctors.push (d[1][0].getId, c[3].getId)
+      -- the binders' types, at the copies
+      let rec put (s : Syntax) (n : Nat) : CommandElabM Syntax := do
+        match n with
+        | 0 => return s
+        | n + 1 =>
+          if s.isOfKind ``Parser.Term.explicitBinder || s.isOfKind ``Parser.Term.implicitBinder ||
+              s.isOfKind ``Parser.Term.strictImplicitBinder then
+            if let some (_, here) := found.find? fun (x, _) => s[1].getArgs.any (same · x) then
+              return s.setArg 2 (s[2].setArg 1 (← parseTerm here))
+          match s with
+          | .node i k xs => return .node i k (← xs.mapM (put · n))
+          | s => return s
+      cs := cs.push (c.setArg 4 (← put c[4] 64))
+    out := out.push (e.setArg 1 (d.setArg 4 (mkNullNode cs)))
+  if ctors.isEmpty then return none
+  -- the constructors under their hidden names
+  let renamed := out.map fun e =>
+    let e := renameHidden ctors #[] e
+    let d := e[1]
+    if d.isOfKind ``Parser.Command.«inductive» then
+      e.setArg 1 (d.setArg 4 (mkNullNode (d[4].getArgs.map fun c =>
+        if ctors.contains (d[1][0].getId, c[3].getId) then c.setArg 3 (mkIdentFrom c[3] (hidden c[3].getId)) else c)))
+    else e
+  let extra ← decls.mapM fun s => templateNode s []
+  return some (renamed ++ extra, { copies, ctors })
 
 /-- A decoder's constructor pattern over a nested application as one over its
 copy: `[]` as `.nil`, `a :: as` as `.cons a as`, whatever notation it uses. -/
@@ -6582,6 +6790,17 @@ inductive that names them, at any universe. -/
 partial def elaborateAny (elems : Array Syntax) : CommandElabM Unit := do
   let elems ← Family.normalizeSorts elems
   let elems ← Family.promoteParams elems
+  -- an equation between carriers is read at a copy of `Eq`
+  if (← Family.nestedPrefix.get).isEmpty then
+    if let some (elems, eqs) ← Family.denestEquations elems then
+      Family.equations.set (some eqs)
+      try
+        elaborateAny elems
+        if (← Family.equations.get).isSome then
+          throwError "IR prototype does not yet take an equation between carriers in this block (beside nested \
+            occurrences, or carriers of several components)"
+      finally Family.equations.set none
+      return
   -- an index Lean would promote is a parameter, unless the block does not go through so
   if (← Family.nestedPrefix.get).isEmpty && (← paramNames.get).isEmpty then
     if let some (fixed, names) ← fixedIndices elems then
