@@ -412,6 +412,10 @@ private partial def castOf? (a : Expr) (fuel : Nat := 4) : MetaM (Option (Expr Ã
     -- `Mumi.alongIdx`, a value moved along an equation of indices: its own lemma says so
     if n == `Mumi.alongIdx && args.size == 10 then
       return some (args[9]!, mkAppN (.const `Mumi.alongIdx_heq us) args)
+    -- as `cast`, by its lemma: at a bare `Eq.rec` the kernel first tries whether the two types are
+    -- one, which is a round trip it does not see
+    if n == ``cast && args.size == 4 then
+      return some (args[3]!, mkAppN (.const ``cast_heq us) args)
     -- the other spellings of a cast are definitions that end at `Eq.rec`
     unless fuel > 0 && [``Eq.ndrec, ``Eq.mpr, ``Eq.mp, ``cast, ``Eq.recOn, ``Eq.ndrecOn,
         ``Eq.casesOn, ``Eq.subst].contains n do return none

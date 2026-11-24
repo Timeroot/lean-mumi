@@ -111,18 +111,27 @@ variable {S : Type u} {D : S → Type (u+1)} (sig : Signature S D)
 theorem wf : WellFounded (rel sig) :=
   InvImage.wf (fun x : Flagged (baseModel sig).Level => x.1) (baseModel sig).wf
 
-/-- The flagged carrier's closure: the axiom's, at the arguments' `shadow`s. -/
-noncomputable def bound (s : S) (args : Desc.Args (Stage.U sig (rel sig)) (Stage.decode sig (rel sig)) (sig s)) :
-    {i : Flagged (baseModel sig).Level // Desc.All (Stage.U sig (rel sig)) (Stage.decode sig (rel sig))
-      (fun _ a => rel sig a.stage i) (sig s) args} :=
+/-- The level of a node with fields `args`: the axiom's closure at their `shadow`s.  Opaque, as
+nothing computes with a level: recursion reads a stage's flag and proofs.  Were it to unfold, two
+nodes at different fields would be told apart only after all of `shadow`, stages being compared
+before fields, and the kernel takes about a second to fail. -/
+noncomputable opaque level (s : S) (args : Desc.Args (Stage.U sig (rel sig)) (Stage.decode sig (rel sig)) (sig s)) :
+    {b : (baseModel sig).Level // Desc.All (Stage.U sig (rel sig)) (Stage.decode sig (rel sig))
+      (fun _ a => rel sig a.stage (b, true)) (sig s) args} :=
   let hφ : (fun t x => Stage.decode sig (baseModel sig).lt t (shadow sig t x).val) =
       Stage.decode sig (rel sig) :=
     funext fun t => funext fun x => (shadow sig t x).property.2
   let b := (baseModel sig).bound s (Desc.map (fun t x => (shadow sig t x).val) hφ (sig s) args)
-  ⟨(b.val, true), Desc.All_imp (fun t x (h : (baseModel sig).lt (shadow sig t x).val.stage b.val) => by
+  ⟨b.val, Desc.All_imp (fun t x (h : (baseModel sig).lt (shadow sig t x).val.stage b.val) => by
       show (baseModel sig).lt x.stage.1 b.val
       rw [← (shadow sig t x).property.1]; exact h) (sig s) args
     ((Desc.All_map _ hφ _ (sig s) args).1 b.property)⟩
+
+/-- The flagged carrier's closure: the fields' level, its flag literal. -/
+noncomputable def bound (s : S) (args : Desc.Args (Stage.U sig (rel sig)) (Stage.decode sig (rel sig)) (sig s)) :
+    {i : Flagged (baseModel sig).Level // Desc.All (Stage.U sig (rel sig)) (Stage.decode sig (rel sig))
+      (fun _ a => rel sig a.stage i) (sig s) args} :=
+  ⟨((level sig s args).val, true), (level sig s args).property⟩
 
 end Flag
 
