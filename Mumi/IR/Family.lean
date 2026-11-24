@@ -4353,20 +4353,8 @@ private def qualChar (c : Char) : Bool := c.isAlphanum || c == '_' || c == '\'' 
 
 /-- `s` with every occurrence of `old` that is not part of a longer name
 replaced by `new`. -/
-private def replaceName (s old new : String) : String := Id.run do
-  let a := s.toList.toArray
-  let o := old.toList.toArray
-  let mut out := ""
-  let mut i := 0
-  while i < a.size do
-    if a.extract i (i + o.size) == o && (i == 0 || !qualChar a[i-1]!) &&
-        (i + o.size == a.size || !qualChar a[i + o.size]!) then
-      out := out ++ new
-      i := i + o.size
-    else
-      out := out.push a[i]!
-      i := i + 1
-  return out
+private def replaceName (s old new : String) : String :=
+  new.intercalate (cutAtWord qualChar qualChar s old).toList
 
 /-- The fields and indices among `xs` (by `locals`, the block's binders), with those their
 types name before them, each once, with its type: what a copy at them is indexed by.  A name
@@ -4731,6 +4719,7 @@ private def argAt (a : Array Char) (i : Nat) : Option (String × Nat) := Id.run 
 it replaced by `f` of those; where fewer follow, by `f` at fresh names under a `fun`. -/
 private def replaceApp (s head : String) (k : Nat) (f : Array String → String) : String := Id.run do
   if k == 0 then return replaceName s head (f #[])
+  if (cutAtWord qualChar qualChar s head).size == 1 then return s
   let a := s.toList.toArray
   let o := head.toList.toArray
   let mut out := ""

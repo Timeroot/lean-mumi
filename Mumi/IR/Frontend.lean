@@ -179,25 +179,35 @@ def pinUniverses (s : String) : CommandElabM String := do
 /-- Whether `c` may be part of an identifier. -/
 private def identChar (c : Char) : Bool := c.isAlphanum || c == '_' || c == '\'' || c.val > 127
 
+/-- `s` cut at each occurrence of the name `old` that is not part of a longer one: where no character
+before it is `before` and none after it `after`.  Cut by `splitOn`, which is compiled, as a walk over
+the characters here is interpreted: every declaration is scanned once for each of its binders. -/
+def cutAtWord (before after : Char → Bool) (s old : String) : Array String := Id.run do
+  let ps := (s.splitOn old).toArray
+  if ps.size == 1 then return ps
+  let mut out := #[]
+  let mut last := ps[0]!
+  for k in [1:ps.size] do
+    let l := ps[k-1]!
+    let p := ps[k]!
+    -- an empty piece is at an end of `s`, or between two occurrences
+    let starts := if l.isEmpty then k == 1 || !before old.back else !before l.back
+    let ends := if p.isEmpty then k + 1 == ps.size || !after old.front else !after p.front
+    if starts && ends then
+      out := out.push last
+      last := p
+    else last := last ++ old ++ p
+  return out.push last
+
+/-- `cutAtWord` at an identifier, a projection after it not counting as part of it. -/
+private def cutAtToken := cutAtWord (fun c => identChar c || c == '.') identChar
+
 /-- `s` with every occurrence of the identifier `old` -- not part of a longer
 one; a projection after it is kept -- replaced by `new`. -/
-def renameToken (s old new : String) : String := Id.run do
-  let a := s.toList.toArray
-  let o := old.toList.toArray
-  let mut out := ""
-  let mut i := 0
-  while i < a.size do
-    if a.extract i (i + o.size) == o && (i == 0 || !(identChar a[i-1]! || a[i-1]! == '.')) &&
-        (i + o.size == a.size || !identChar a[i + o.size]!) then
-      out := out ++ new
-      i := i + o.size
-    else
-      out := out.push a[i]!
-      i := i + 1
-  return out
+def renameToken (s old new : String) : String := new.intercalate (cutAtToken s old).toList
 
 /-- Whether the identifier `x` occurs in `s`. -/
-def mentionsToken (s x : String) : Bool := renameToken s x "\u0000" != s
+def mentionsToken (s x : String) : Bool := (cutAtToken s x).size != 1
 
 /-- The identifiers `s` mentions. -/
 partial def identsOf (s : Syntax) : Array Name :=
@@ -233,7 +243,7 @@ private def tokensWith (s pre : String) : Array String :=
 
 /-- How many times the identifier `x` occurs in `s`. -/
 private def occurrences (s x : String) : Nat :=
-  ((renameToken s x "\u0000").toList.filter (· == '\u0000')).length
+  (cutAtToken s x).size - 1
 
 /-- The type of a public declaration with its binders named as Lean names
 them: the major premise `t`, the hypothesis at field `x` `x_ih`, the minor
@@ -291,7 +301,8 @@ private def universesIn (s : String) : Array Name := Id.run do
     -- where a universe expression starts, and how far it runs
     let start? : Option Nat :=
       if a[i]! == '.' && a[i+1]? == some '{' then some (i + 2)
-      else if (String.mk (a.extract i (i + 5)).toList == "Sort " || String.mk (a.extract i (i + 5)).toList == "Type ") &&
+      else if (a[i]! == 'S' || a[i]! == 'T') &&
+          (String.mk (a.extract i (i + 5)).toList == "Sort " || String.mk (a.extract i (i + 5)).toList == "Type ") &&
           (i == 0 || !identChar a[i-1]!) then some (i + 5)
       else none
     match start? with
@@ -380,9 +391,10 @@ eliminator's universes, named as Lean names them; and the section's universes
 it lists itself. -/
 private def publicForm (s : String) : CommandElabM (String × List Name) := do
   let .ok t := Parser.runParserCategory (← getEnv) `command s | return (s, [])
-  let s := if (declaredNames t).any isPublic then publish s t else s
-  let .ok t := Parser.runParserCategory (← getEnv) `command s | return (s, [])
-  elimUniverses s t
+  let s' := if (declaredNames t).any isPublic then publish s t else s
+  if s' == s then return ← elimUniverses s t
+  let .ok t := Parser.runParserCategory (← getEnv) `command s' | return (s', [])
+  elimUniverses s' t
 
 def emit (s : String) : CommandElabM Unit := do
   let s ← pinUniverses s
@@ -953,24 +965,9 @@ def motiveFor (single : Bool) (i : Nat) := if single then "motive" else "motive_
 /-- `s` with every occurrence of the identifier `motive` -- the whole word, so not
 `motive_1` -- renamed to `to`: a one-motive eliminator written over `motive`
 takes the name the joint recursor gives the member's motive, as Lean's does. -/
-def renameMotive (to s : String) : String := Id.run do
-  if to == "motive" then return s
+def renameMotive (to s : String) : String :=
   let word (c : Char) := c.isAlphanum || c == '_' || c == '\'' || c == '.' || c == '?' || c == '!'
-  let cs := s.toList.toArray
-  let pat := "motive".toList.toArray
-  let mut out := ""
-  let mut i := 0
-  while i < cs.size do
-    let isAt := i + pat.size ≤ cs.size && (List.range pat.size).all (fun k => cs[i + k]! == pat[k]!)
-    let before := i == 0 || !word cs[i - 1]!
-    let after := i + pat.size ≥ cs.size || !word cs[i + pat.size]!
-    if isAt && before && after then
-      out := out ++ to
-      i := i + pat.size
-    else
-      out := out.push cs[i]!
-      i := i + 1
-  return out
+  to.intercalate (cutAtWord word word s "motive").toList
 private def motive (b : Block) (i : Nat) := motiveFor (b.members.size == 1) i
 private def minor (b : Block) (i ci : Nat) := minorVar i ci b.members[i]!.ctors[ci]!.name
 private def motiveArgs (b : Block) := (Array.range b.members.size).map (motive b)
