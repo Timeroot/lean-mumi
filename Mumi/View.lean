@@ -286,7 +286,9 @@ private def rewriteBack (target : Expr) (eqs : Array Expr) : MetaM Expr := do
   let mut proof ← mkEqRefl target
   for h in eqs do
     let some (α, a, b) := (← instantiateMVars (← inferType h)).eq? | continue
-    let abst ← kabstract cur b
+    -- as it stands where it does; a comparison that fails at full transparency unfolds a long way
+    let mut abst ← withReducible <| kabstract cur b
+    unless abst.hasLooseBVars do abst ← kabstract cur b
     unless abst.hasLooseBVars do continue
     proof ← mkEqTrans (← mkCongrArg (.lam `n α abst .default) h) proof
     cur := abst.instantiate1 a

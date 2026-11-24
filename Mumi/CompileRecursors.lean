@@ -420,12 +420,42 @@ def compileOrNoncomputable (name : Name) : MetaM Unit := do
   unless ← isRunning name do
     modifyEnv (addNoncomputable · name)
 
+/-- `k` on each entry of `new` but those in what it shares with `old`, in trie order. -/
+private unsafe def foldUnshared {σ : Type} (k : σ → Name → ConstantInfo → σ)
+    (old : Option (PersistentHashMap.Node Name ConstantInfo)) (new : PersistentHashMap.Node Name ConstantInfo)
+    (acc : σ) : σ :=
+  if old.any (ptrEq · new) then acc else
+  match new with
+  | .collision ks vs _ => (ks.zip vs).foldl (init := acc) fun acc (n, c) => k acc n c
+  | .entries es => Id.run do
+    let olds : Array (PersistentHashMap.Entry Name ConstantInfo (PersistentHashMap.Node Name ConstantInfo)) :=
+      match old with | some (.entries os) => os | _ => #[]
+    let mut acc := acc
+    for i in [:es.size] do
+      match es[i]? with
+      | some (.entry n c) => acc := k acc n c
+      | some (.ref node) =>
+        acc := foldUnshared k (match olds[i]? with | some (.ref o) => some o | _ => none) node acc
+      | _ => pure ()
+    return acc
+
+private unsafe def addedConstantsImpl (before after : Environment) : Array ConstantInfo :=
+  foldUnshared (fun acc n ci => if before.contains n then acc else acc.push ci)
+    (some before.constants.map₂.root) after.constants.map₂.root #[]
+
+/-- The constants of this module `after` has and `before` has not.  Run by comparing the two
+persistent maps, where `after` grew from `before` a walk of what was added only: this is asked
+after every `inductive`, and the file may be long. -/
+@[implemented_by addedConstantsImpl]
+def addedConstants (before after : Environment) : Array ConstantInfo :=
+  after.constants.map₂.foldl (init := #[]) fun acc n ci =>
+    if before.contains n then acc else acc.push ci
+
 /-- What the block declared since `before`: each kernel recursor given a compiled copy, then each
 definition that did not compile compiled again, until nothing more does. -/
 def compileSince (before : Environment) : MetaM Unit := do
   let env ← getEnv
-  let fresh := env.constants.map₂.foldl (init := #[]) fun acc n ci =>
-    if before.contains n then acc else acc.push ci
+  let fresh := addedConstants before env
   -- the recursors, by kernel block
   let mut groups : Array (List Name × Array RecursorVal) := #[]
   for ci in fresh do
