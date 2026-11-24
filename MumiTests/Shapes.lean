@@ -697,6 +697,29 @@ end R
 
 end IdxW
 
+/-! And where the index does vary, the copies are indexed by it, and every motive with them. -/
+
+namespace IdxVaries
+
+mumi_spec (simp := [R.rec_mk, R.rec_1_mk, R.rec_2_node, R.casesOn_mk])
+inductive R : Nat → Type where
+  | tip (n : Nat) : R n
+  | up (n : Nat) (r : R (n + 1)) : R n
+  | mk (n : Nat) (x : WFTree (R n)) : R n
+
+/-- How many `R`s there are. -/
+def R.size : R n → Nat :=
+  R.rec (motive_1 := fun _ _ => Nat) (motive_2 := fun _ _ => Nat)
+    (motive_3 := fun _ _ => Nat) (motive_4 := fun _ _ _ _ => True)
+    (fun _ => 1) (fun _ _ ih => 1 + ih) (fun _ _ ih => 1 + ih)
+    (fun _ _ _ ih _ => ih)
+    (fun _ => 0) (fun _ _ _ _ iha ihl ihr => iha + ihl + ihr)
+    (fun _ => trivial) (fun _ _ _ _ _ _ _ _ _ _ _ => trivial)
+
+example : (R.up 0 (.mk 1 (.mk (.node (.tip 1) .empty .empty) (.node _ _ _ .empty .empty)))).size = 3 := rfl
+
+end IdxVaries
+
 /-! ## The nesting's parameter is a variable the constructor binds
 
 Lean's kernel refuses a nested occurrence whose parameters mention a local, so

@@ -435,10 +435,9 @@ Current restrictions are explicit:
   each of these is refused with a message saying so. `induction` with every motive
   is `induction … using U.rec`, as for Lean's own nested inductives. An index every constructor fixes to a field of its own
   (`V : Nat → Type` with `base (n : Nat) : V n` alone), which Lean promotes to a
-  parameter, stays an index in the encoding, and the eliminators are restated in
-  Lean's promoted shape (`Mumi.IR.Promote`): `V.rec : {a : Nat} → {motive : V a →
-  Sort u} → motive (V.base a) → (t : V a) → motive t`, its rules `rfl`. Not yet
-  where such a block nests as well.
+  parameter, is read as one (`Mumi.IR.FixedIndices`): `V.rec : {a : Nat} → {motive : V a →
+  Sort u} → motive (V.base a) → (t : V a) → motive t`, the constructor binding it
+  as written.
 - Shared parameters must be typed and repeated identically on all
   declarations, bound as the author wishes: explicit, implicit
   (`inductive U {α : Type}`, which a carrier is then written without inside
