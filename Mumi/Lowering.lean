@@ -790,7 +790,7 @@ private partial def soloMinors {α} [Inhabited α] (others mots motVals mins : A
 An eliminator with one motive, for a member whose siblings' motives can be
 discharged. -/
 def addSoloElim (nParams : Nat) (elimLevels : Array Name) (keepIsProp : Bool)
-    (src soloName : Name) (forCases : Bool) (evenIfWeaker := false) : MetaM Unit := do
+    (src soloName : Name) (forCases : Bool) (evenIfWeaker := false) (mark := true) : MetaM Unit := do
   let some info := (← getEnv).find? src | return
   let recCst := mkConst src (info.levelParams.map Level.param)
   forallBoundedTelescope info.type nParams fun ps rest =>
@@ -872,7 +872,7 @@ def addSoloElim (nParams : Nat) (elimLevels : Array Name) (keepIsProp : Bool)
           { name := soloName, levelParams := outLvls, type := pin ty, value := pin val })
       else
         addDef soloName outLvls (pin ty) (pin val)
-      markElabAsElim soloName (induction := !forCases)
+      if mark then markElabAsElim soloName (induction := !forCases)
 
 /--
 `Nonempty ((w : α) ×' β w)`: a `Prop` that remembers a data witness and whose

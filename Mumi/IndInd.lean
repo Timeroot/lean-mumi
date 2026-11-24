@@ -6750,10 +6750,12 @@ private structure BRecOnLevels where
   ls : List Level
 
 /-- The levels for a table over a member whose own level is `level`. -/
-private def brecOnLevels (b : Block) (level : Level) : BRecOnLevels :=
-  let lvlName := motiveLevelName b.us
+private def brecOnLevelsAt (us : List Name) (level : Level) : BRecOnLevels :=
+  let lvlName := motiveLevelName us
   let lvl := Level.param lvlName
-  { lps := lvlName :: b.us, lvl, w := (mkLevelMax level lvl).normalize, ls := lvl :: b.lvls }
+  { lps := lvlName :: us, lvl, w := (mkLevelMax level lvl).normalize, ls := lvl :: us.map Level.param }
+
+private def brecOnLevels (b : Block) (level : Level) : BRecOnLevels := brecOnLevelsAt b.us level
 
 /-! `Lean.Meta.PProdN.pack` and `.mk` fold the same way, but take each entry's
 level from `getLevel` instead of from the table's own.  The recursion then stops
@@ -7031,32 +7033,26 @@ private def emitIndexedBRecOn (p : Plan) (preRecUnivs : Nat) (b : Block) (i : Na
           (← mkLambdaFVars args (mkAppN eqVal (opened dStep t)))
 
 /--
-`below`, `brecOn.go`, `brecOn` and `brecOn.eq` for a data member's wrapper,
-which is what lets a definition by recursion over the member be structural. -/
-def emitBRecOn (p : Plan) (preRecUnivs : Nat) (b : Block) (i : Nat) : MetaM Unit := do
-  let m := b.members[i]!
-  let n := subName m.name
-  let nArgs ← forallTelescope m.type fun idxs _ => pure idxs.size
-  unless nArgs == b.numParams do
-    emitIndexedBRecOn p preRecUnivs b i
-    return
-  let recD := m.name ++ `recD
-  let casesD := m.name ++ `casesD
-  unless (← getEnv).contains recD && (← getEnv).contains casesD do return
+`below`, `brecOn.go`, `brecOn` and `brecOn.eq` for the wrapper `n` of a member whose arguments are
+its `numParams` parameters, at level parameters `us` and in `level`, which is what lets a definition
+by recursion over the member be structural: by its one-motive recursor `recD` and case split
+`casesD`, whose minor premises come before the major. -/
+def addBRecOn (numParams : Nat) (us : List Name) (level : Level) (n recD casesD : Name) : MetaM Unit := do
+  let nArgs := numParams
   let recInfo ← getConstInfo recD
   let casesInfo ← getConstInfo casesD
-  let { lps, lvl, w, ls } := brecOnLevels b m.level
+  let { lps, lvl, w, ls } := brecOnLevelsAt us level
   -- which of an eliminator's levels is its motive's
   let motiveLvl (info : ConstantInfo) : MetaM Name :=
-    forallBoundedTelescope info.type (some (b.numParams + 1)) fun xs _ => do
+    forallBoundedTelescope info.type (some (numParams + 1)) fun xs _ => do
       forallTelescope (← inferType xs.back!) fun _ concl => do
         let .sort (.param p) := concl
           | throwError "`{info.name}` does not take its motive into a level of its own"
         return p
   let recMLvl ← motiveLvl recInfo
   let casesMLvl ← motiveLvl casesInfo
-  forallBoundedTelescope (← getConstInfo (wfName m.name)).type nArgs fun ps _ => do
-    let sub := mkAppN (mkConst n b.lvls) ps
+  forallBoundedTelescope (← getConstInfo n).type nArgs fun ps _ => do
+    let sub := mkAppN (mkConst n (us.map Level.param)) ps
     withLocalDecl `motive .implicit (← mkArrow sub (mkSort lvl)) fun motive => do
       let belowOf (t : Expr) : Expr := mkAppN (mkConst (n ++ `below) ls) (ps ++ #[motive, t])
       -- `X.recD` or `X.casesD` at motive level `l`, with `motiveOf` for the
@@ -7137,6 +7133,18 @@ def emitBRecOn (p : Plan) (preRecUnivs : Nat) (b : Block) (i : Nat) : MetaM Unit
         addBRecOnEq (brecName ++ `eq) lps ps.size
           (← mkForallFVars args (eqOf t))
           (← mkLambdaFVars args (mkApp eqVal t))
+
+/-- `addBRecOn` for a data member's wrapper. -/
+def emitBRecOn (p : Plan) (preRecUnivs : Nat) (b : Block) (i : Nat) : MetaM Unit := do
+  let m := b.members[i]!
+  let nArgs ← forallTelescope m.type fun idxs _ => pure idxs.size
+  unless nArgs == b.numParams do
+    emitIndexedBRecOn p preRecUnivs b i
+    return
+  let recD := m.name ++ `recD
+  let casesD := m.name ++ `casesD
+  unless (← getEnv).contains recD && (← getEnv).contains casesD do return
+  addBRecOn b.numParams b.us m.level (subName m.name) recD casesD
 
 /-- What of the block being elaborated is to be declared after it, as a command of its own (see
 `Mumi.Displayed.joinOverLate`): the command, and its members' places in the block as written. -/

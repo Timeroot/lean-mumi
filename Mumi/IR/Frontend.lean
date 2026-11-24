@@ -996,7 +996,13 @@ private def emitUpper (b : Block) : CommandElabM Unit := do
     ds := ds.push ("inductive " ++ graph m ++ " " ++ ps ++ " : " ++ atParams b (sem m) ++ " → Type (" ++ b.level ++ "+1) where\n" ++ String.intercalate "\n" cs.toList)
   emit ("mutual\n" ++ String.intercalate "\n" ds.toList ++ "\nend")
   for m in b.members do
-    emit (m.doc ++ "@[reducible] def " ++ m.name.toString ++ " " ++ ps ++ " : Type (" ++ b.level ++ "+1) := Mumi.IR.Graph.Carrier " ++ par (atParams b (graph m)))
+    -- a structure of its own, which a `brecOn` can be of; two of its values are told apart by the
+    -- carrier's constructors, not its own
+    emit ("set_option genInjectivity false in
+structure " ++ m.name.toString ++ "._sub " ++ ps ++ " : Type (" ++ b.level ++ "+1) where
+  fst : " ++ atParams b (sem m) ++ "
+  snd : " ++ app (atParams b (graph m)) #["fst"])
+    emit (m.doc ++ "@[reducible] def " ++ m.name.toString ++ " " ++ ps ++ " : Type (" ++ b.level ++ "+1) := " ++ atParams b (m.name.toString ++ "._sub"))
   for j in [:b.decoders.size] do
     let d := b.decoders[j]!
     let self := selfName d
