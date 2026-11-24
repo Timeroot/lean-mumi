@@ -2357,6 +2357,46 @@ where
             `{xs[k]!}` as an index, but erasure has to move or drop \
             it{indentExpr a}"
 
+/-- `numParams` raised by the indices Lean promotes (`inductive.autoPromoteIndices`): a prefix of
+those that in every constructor are its own field at their place, and are passed along unchanged
+at every occurrence of the block, at one type throughout.  A constructor's telescope binds them
+where a parameter's would be, so nothing else has to be changed. -/
+private def promoteIndices (names : Array Name) (arities : Array Expr) (ctorTypes : Array (Array Expr))
+    (numParams : Nat) : MetaM Nat := do
+  unless inductive.autoPromoteIndices.get (← getOptions) do return numParams
+  let masks ← (arities.zip ctorTypes).mapM fun (arity, cts) => do
+    let n ← forallTelescopeReducing arity fun xs _ => return xs.size
+    let maskRef ← IO.mkRef ((Array.replicate numParams true) ++ Array.replicate (n - numParams) true)
+    for ct in cts do
+      forallTelescopeReducing ct fun xs res => do
+        let own := res.getAppArgs
+        for i in [numParams:n] do
+          unless i < xs.size && own[i]? == xs[i]? do maskRef.modify (·.set! i false)
+        let occurrences (e : Expr) : MetaM Unit :=
+          e.forEachWhere (stopWhenVisited := true) (fun s => s.getAppFn.constName?.any names.contains) fun s => do
+            let args := s.getAppArgs
+            for i in [numParams:n] do
+              unless args[i]? == own[i]? && args[i]?.isSome do maskRef.modify (·.set! i false)
+        for x in xs.extract numParams xs.size do occurrences (← inferType x)
+    maskRef.get
+  let some first := arities[0]? | return numParams
+  let rec go (i : Nat) (todo : Nat) (ty : Expr) (others : Array Expr) : MetaM Nat := do
+    match todo with
+    | 0 => return i
+    | todo + 1 =>
+      unless masks.all fun m => m[i]?.getD false do return i
+      let .forallE _ d body _ ← whnfD ty | return i
+      let mut next := #[]
+      for o in others do
+        let .forallE _ d' body' _ ← whnfD o | return i
+        unless ← isDefEq d d' do return i
+        next := next.push body'
+      withLocalDeclD `a d fun a =>
+        go (i + 1) todo (body.instantiate1 a) (next.map (·.instantiate1 a))
+  forallBoundedTelescope first numParams fun ps rest => do
+    let others ← (arities.extract 1 arities.size ++ ctorTypes.flatten).mapM (instantiateForall · ps)
+    go numParams ((masks[0]?.getD #[]).size - numParams) rest others
+
 /-- Elaborate a written block into a `Raw`, and hand it on. -/
 def withRaw {α} (views : Array InductiveView) (vars : Array Expr := #[])
     (k : Raw → TermElabM α) : TermElabM α := do
@@ -2492,7 +2532,8 @@ def withRaw {α} (views : Array InductiveView) (vars : Array Expr := #[])
                     in `{at_}`, which does not fit.  Write the resulting type \
                     out: `inductive {views[i]!.declName} : {want}`"
     k { names, ctorNames := views.map (·.ctors.map (·.declName))
-        arities := arities', ctorTypes, numParams, scopeLevelNames
+        arities := arities', ctorTypes, scopeLevelNames
+        numParams := ← promoteIndices names arities' ctorTypes numParams
         declLevelNames := views[0]!.levelNames, stubEnv := some env0, vars }
 
 /-! ## Denesting into the block
@@ -3449,7 +3490,8 @@ def niceCtors (c : BridgeCtx) (rawOf : Name → Name) : TermElabM Unit := do
       let raw := rawOf ctor.name
       if raw == ctor.name then continue
       let niceBody ← c.unCopy (← instantiateForall ctor.type c.ps)
-      let type := implicitPrefix c.ps.size (← mkForallFVars c.ps niceBody)
+      -- bound as the constructor was written: an index promoted to a parameter is explicit there
+      let type := copyLeadingBinders c.ps.size ctor.type (← mkForallFVars c.ps niceBody)
       let inner ← forallTelescope niceBody fun xs _ => do
         mkLambdaFVars xs (mkAppN (mkConst raw c.b.lvls) (c.ps ++ (← c.ofImages xs)))
       let value := implicitPrefix c.ps.size (← mkLambdaFVars c.ps inner)

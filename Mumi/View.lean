@@ -473,6 +473,20 @@ partial def transportsIn (pre : Expr) (here : Array Name) : MetaM (Array Expr) :
 
 end
 
+/-- `type`'s first `numParams` binders as Lean binds the parameters in a `sizeOf_spec`: implicit,
+under the type's names (an index Lean promotes is a constructor's field, written explicit and named
+its own way). -/
+private def bindAsParams (numParams : Nat) (mem : Name) (type : Expr) : MetaM Expr := do
+  let names ← if (← getEnv).contains (mem ++ `casesOn) then
+      pure ((← getConstInfo (mem ++ `casesOn)).type.getForallBinderNames.take numParams).toArray
+    else pure #[]
+  return go names numParams type
+where
+  go (names : Array Name) (k : Nat) (e : Expr) : Expr := match k, e with
+    | k + 1, .forallE n d b bi =>
+      .forallE (names[numParams - (k + 1)]?.getD n) d (go names k b) (if bi.isExplicit then .implicit else bi)
+    | _, e => e
+
 /--
 `sizeOf (X.c ..) = 1 + sizeOf f₁ + ..`, in the form and by the reckoning Lean
 uses for an ordinary constructor, so the termination tactic -- which simplifies
@@ -516,7 +530,7 @@ def addSizeOfSpec (numParams : Nat) (levelParams : List Name) (mem c : Name) : M
       addDeclNow <| .thmDecl {
         name        := thmName
         levelParams := ci.levelParams
-        type        := ← mkForallFVars thmParams (← mkEq lhs rhs)
+        type        := ← bindAsParams numParams mem (← mkForallFVars thmParams (← mkEq lhs rhs))
         value       := ← mkLambdaFVars thmParams proof
       }
   let simpAttr ← ofExcept <| getAttributeImpl (← getEnv) `simp
@@ -1079,17 +1093,7 @@ def addMeasureSpecs (numParams : Nat) (mem : Name) (ctors : Array Name) (first :
             rhs ← mkAdd rhs (← sizeOfTerm f)
           let all := cps ++ insts ++ fields
           let type ← mkForallFVars all (mkApp3 (mkConst ``Eq [1]) (mkConst ``Nat) lhs rhs)
-          -- the parameters as Lean binds them in a spec: implicit, under the type's names (an
-          -- index Lean promotes is a constructor's field, written explicit and named its own way)
-          let names ← if (← getEnv).contains (mem ++ `casesOn) then
-              pure ((← getConstInfo (mem ++ `casesOn)).type.getForallBinderNames.take numParams).toArray
-            else pure #[]
-          let rec asParams (k : Nat) (e : Expr) : Expr := match k, e with
-            | k + 1, .forallE n d b bi =>
-              .forallE (names[numParams - (k + 1)]?.getD n) d (asParams k b)
-                (if bi.isExplicit then .implicit else bi)
-            | _, e => e
-          let type := asParams numParams type
+          let type ← bindAsParams numParams mem type
           let byRfl ← mkLambdaFVars all (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Nat) lhs)
           let env ← getEnv
           try
