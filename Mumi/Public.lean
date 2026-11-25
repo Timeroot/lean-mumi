@@ -1276,9 +1276,10 @@ def publishAliased (numParams : Nat) (members : Array Name) : TermElabM Unit := 
       -- kernel's, so a `match` goes through a view, which presents it as the
       -- writer's (`Mumi.MatchView`)
       if ii.ctors.any heldCtor then
-        discard <| attempt? `Mumi m!"no view for `{mem}`" <|
-          addView numParams mem (ii.ctors.toArray.map fun c => Name.str mem c.getString!)
-            (fnValue? := some (heldViewFn numParams ind ii.ctors.toArray))
+        let pubs := ii.ctors.toArray.map fun c => Name.str mem c.getString!
+        if ← attempted `Mumi m!"no view for `{mem}`" <| addView numParams mem pubs
+            (fnValue? := some (heldViewFn numParams ind ii.ctors.toArray)) then
+          addViewRulesByRfl mem pubs
       -- `cases` and `induction` reach for an eliminator by the type's head, and
       -- the kernel's are stated over `X._ind`: the writer's are registered, so
       -- what the tactics leave is stated over `X`
@@ -2243,6 +2244,12 @@ private def reduceSplits (e : Expr) : MetaM Expr :=
       unless x' == x do return .visit x'
     return .continue)
 
+/-- `e` past the `let`s at its head. -/
+private partial def outOfLets : Expr → Expr
+  | .letE _ _ v b _ => outOfLets (b.instantiate1 v)
+  | .mdata _ e => outOfLets e
+  | e => e
+
 /--
 The equations of a recursive definition that is a case split on one argument, one to a
 constructor that argument's type can be at.  A `match` where an index is a constructor of an
@@ -2261,25 +2268,35 @@ private def splitEqns (declName : Name) (info : DefinitionVal) : MetaM (Option (
   let target ← Lean.Elab.Eqns.unfoldThmType declName
   let stated? ← forallTelescope target fun xs eq => do
     let some (_, lhs, body) := eq.eq? | return none
+    let body := outOfLets body
     let .const casesOn ls := body.getAppFn | return none
     let .str ind "casesOn" := casesOn | return none
     unless isCasesOnRecursor (← getEnv) casesOn do return none
     let .inductInfo ii ← getConstInfo ind | return none
     let majorAt := ii.numParams + 1 + ii.numIndices
-    let some major := body.getAppArgs[majorAt]? | return none
+    let some scrutinee := body.getAppArgs[majorAt]? | return none
+    -- a member is split through its view, and what it is at a constructor is the view's rule
+    let mem? : Option Name := match scrutinee.getAppFn with
+      | .const (.str mem "view") _ => if viewName mem == ind then some mem else none
+      | _ => none
+    let major := if mem?.isSome then scrutinee.appArg! else scrutinee
     unless major.isFVar && xs.contains major do return none
     let others := xs.filter (· != major)
     for o in others do
       if (← inferType o).containsFVar major.fvarId! then return none
     let majorTy ← inferType major
     let args := majorTy.getAppArgs
-    unless majorTy.getAppFn.isConstOf ind do return none
-    let lvls := ls.drop (ls.length - ii.levelParams.length)
+    unless majorTy.getAppFn.isConstOf (mem?.getD ind) do return none
+    let lvls := if mem?.isSome then majorTy.getAppFn.constLevels!
+      else ls.drop (ls.length - ii.levelParams.length)
     let ps := args.extract 0 ii.numParams
     let some unfold ← getUnfoldEqnFor? declName (nonRec := true) | return none
     let unfoldC := mkConst unfold (info.levelParams.map mkLevelParam)
     let mut out : Array (Expr × Expr) := #[]
-    for c in ii.ctors do
+    for vc in ii.ctors do
+      let c := match mem? with
+        | some mem => vc.replacePrefix ind mem
+        | none => vc
       let ci ← getConstInfo c
       let cty ← instantiateForall (ci.instantiateTypeLevelParams lvls) ps
       let (ms, _, res) ← forallMetaTelescope cty
@@ -2298,13 +2315,27 @@ private def splitEqns (declName : Name) (info : DefinitionVal) : MetaM (Option (
         else
           let app ← instantiateMVars (mkAppN (mkAppN (mkConst c lvls) ps) ms)
           let lhs' := lhs.replaceFVar major app
-          let rhs ← reduceSplits (body.replaceFVar major app)
+          let here := body.replaceFVar major app
+          let (here, byRule?) ← match mem? with
+            | none => pure (here, none)
+            | some mem =>
+              let at_ := scrutinee.replaceFVar major app
+              let ms ← ms.mapM (instantiateMVars ·)
+              let rule := mkAppN (mkAppN (mkConst (Name.mkStr mem s!"view_{c.getString!}") lvls) ps) ms
+              let overView ← withLocalDeclD `v (← inferType at_) fun v =>
+                mkLambdaFVars #[v] (here.replace fun e => if e == at_ then some v else none)
+              let viewed := mkAppN (mkAppN (mkConst vc lvls) ps) ms
+              pure ((mkApp overView viewed).headBeta, some (← mkCongrArg overView rule))
+          let rhs ← reduceSplits here
           -- the recursion's own `have`s are nothing that was written
           let rhs ← zetaReduce rhs
           let stmt ← mkEq lhs' rhs
           let all := others ++ fs
-          let value := mkApp2 (mkConst ``id [0]) stmt
-            (mkAppN unfoldC (xs.map (·.replaceFVar major app)))
+          let unfolded := mkAppN unfoldC (xs.map (·.replaceFVar major app))
+          let unfolded ← match byRule? with
+            | none => pure unfolded
+            | some h => mkEqTrans unfolded h
+          let value := mkApp2 (mkConst ``id [0]) stmt unfolded
           return (← mkForallFVars all stmt, ← mkLambdaFVars all value)
         termination_by ms.size - k
       out := out.push (← withOpen 0 #[])
@@ -2322,14 +2353,18 @@ private def splitEqns (declName : Name) (info : DefinitionVal) : MetaM (Option (
 
 /-- The equations of `declName`, where there is something of ours to settle in them. -/
 private def mumiEqns (declName : Name) : MetaM (Option (Array Name)) := do
-  let some (.defnInfo info) := (← getEnv).find? declName | return none
-  unless backward.eqns.nonrecursive.get (← getOptions) || (← isRecursiveDefinition declName) do
-    return none
+  let env ← getEnv
+  let some (.defnInfo info) := env.find? declName | return none
+  let recursive ← isRecursiveDefinition declName
   try
-    if ← isRecursiveDefinition declName then
+    -- one that does not recurse has equations where it is a split on a member's view
+    if recursive || info.value.getUsedConstants.any fun n => match n with
+        | .str (.str mem "View") "casesOn" => (viewedMembers env).contains mem
+        | _ => false then
       if let some names ← splitEqns declName info then return some names
   catch ex =>
     trace[Mumi] "the equations of `{declName}` as a case split did not go through: {ex.toMessageData}"
+  unless backward.eqns.nonrecursive.get (← getOptions) || recursive do return none
   try
     withOptions (tactic.hygienic.set · false) do
     let target ← Lean.Elab.Eqns.unfoldThmType declName
@@ -2367,6 +2402,72 @@ private def mumiEqns (declName : Name) : MetaM (Option (Array Name)) := do
   catch ex =>
     trace[Mumi] "the equations of `{declName}` are left to Lean: {ex.toMessageData}"
     return none
+
+/-- `f x … = …`, the unfolding of a definition structural on a member, by the member's case split
+and `rfl` at each constructor.  Lean's proof has Meta reduce the recursor of the encoding, which
+where a case recurses at two fields may not end; the kernel does it at once.  Where a case is no
+`rfl`, as under a pattern in a pattern, the unfolding is Lean's to prove. -/
+private def mumiUnfold (declName : Name) : MetaM (Option Name) := do
+  let env ← getEnv
+  let some info := Lean.Elab.Structural.eqnInfoExt.find? env declName | return none
+  let mem? ← lambdaTelescope info.value fun xs _ => do
+    let some x := xs[info.recArgPos]? | return none
+    let .const mem _ := (← inferType x).getAppFn | return none
+    return if (viewedMembers env).contains mem then some mem else none
+  let some mem := mem? | return none
+  let some casesOn := env.find? (mem ++ `casesOn) | return none
+  let name := mkEqLikeNameFor env declName unfoldThmSuffix
+  if env.contains name then return some name
+  try
+    let us := info.levelParams.map mkLevelParam
+    let target ← lambdaTelescope info.value fun xs body => do
+      mkForallFVars xs (← mkEq (mkAppN (mkConst declName us) xs) body)
+    let value ← forallBoundedTelescope target (← lambdaTelescope info.value fun xs _ => pure xs.size) fun xs eq => do
+      let some major := xs[info.recArgPos]? | throwError "no major"
+      let majorTy ← inferType major
+      unless majorTy.getAppFn.isConstOf mem do throwError "{major} is not a `{mem}`"
+      let names := casesOn.type.getForallBinderNames
+      let some tAt := names.idxOf? `t | throwError "`{mem}.casesOn` has no major"
+      let some mAt := names.findIdx? (·.toString.startsWith "motive") | throwError "no motive"
+      let f ← mkConstWithFreshMVarLevels casesOn.name
+      let (ms, _, _) ← forallMetaTelescope (← inferType f)
+      unless ← isDefEq (← inferType ms[tAt]!) majorTy do throwError "`{mem}.casesOn` is not at {major}"
+      ms[tAt]!.mvarId!.assign major
+      -- what the motive is over: the indices, which have to be variables, and what depends on them
+      let nIdx ← forallTelescope (← inferType ms[mAt]!) fun ys _ => pure (ys.size - 1)
+      let args := majorTy.getAppArgs
+      let idxs := args.extract (args.size - nIdx) args.size
+      unless idxs.all (fun i => i.isFVar && xs.contains i) && idxs.toList.eraseDups.length == idxs.size do
+        throwError "indices that are no variables"
+      let over := idxs.push major
+      let mut dep : Array Expr := #[]
+      for x in xs do
+        if over.contains x then continue
+        if (← inferType x).hasAnyFVar fun v => (over ++ dep).any (·.fvarId! == v) then dep := dep.push x
+      let motive ← mkLambdaFVars over (← mkForallFVars dep eq)
+      unless ← isDefEq ms[mAt]! motive do throwError "no motive"
+      for j in [max tAt mAt + 1:ms.size] do
+        let v ← forallTelescope (← instantiateMVars (← inferType ms[j]!)) fun ys concl => do
+          let concl ← instantiateMVars concl
+          forallTelescope concl.headBeta fun zs e => do
+            let some (_, l, _) := e.eq? | throwError "not an equation"
+            mkLambdaFVars (ys ++ zs) (← mkEqRefl l)
+        ms[j]!.mvarId!.assign v
+      let proof ← instantiateMVars (mkAppN (mkAppN f ms) dep)
+      let proof ← instantiateMVars proof
+      mkLambdaFVars xs proof
+    let value ← instantiateMVars value
+    if value.hasMVar then throwError "the case split leaves holes"
+    let decl : Declaration := .thmDecl { name, levelParams := info.levelParams, type := target, value }
+    -- asked of the kernel before it is the answer: a case that is no `rfl` is found out here
+    withoutModifyingEnv <| addDeclNow decl
+    realizeConst info.declNames[0]! name (addDecl decl)
+    return some name
+  catch ex =>
+    trace[Mumi] "the unfolding of `{declName}` is left to Lean: {ex.toMessageData}"
+    return none
+
+initialize registerGetUnfoldEqnFn mumiUnfold
 
 initialize registerGetEqnsFn mumiEqns
 

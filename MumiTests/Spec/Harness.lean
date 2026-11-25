@@ -38,6 +38,8 @@ were the restriction lifted:
   `injection`, `injections`, `cases`, `rcases` and `obtain` give the equations of its fields;
 * `match` on each member, as a term, a tactic and a `fun`; and `match` and `cases` on a term
   whose index is a constructor of a data member, at a type the check declares for the purpose;
+* a recursive definition by `match` on each data member, declared for the purpose, has an equation
+  at each constructor, which `rw` and `simp` use;
 * each decoder of an induction-recursion, as written, and its equations;
 * computing: each data member's `X.casesOn` compiles and runs, as Lean's does, on a value of
   each constructor a small search finds, and so do `X.rec` and `X.recOn`, which Lean alone does
@@ -71,7 +73,7 @@ open Lean Elab Command Term Meta
 /-- The kinds of claim the specification makes: what a test marks known to fail. -/
 inductive Claim where
   | types | ctors | recursor | rules | recOnForm | casesOnForm | injEq | cases | induction | decoders | axioms | gap
-  | sizeOf | ctorIndex | discr | inject | matching | evalCases | evalRec | reduce | inhabited | proven
+  | sizeOf | ctorIndex | discr | inject | matching | equations | evalCases | evalRec | reduce | inhabited | proven
   deriving BEq, Inhabited
 
 def Claim.all : Array (Name × Claim) :=
@@ -79,6 +81,7 @@ def Claim.all : Array (Name × Claim) :=
     (`casesOn, .casesOnForm), (`injEq, .injEq), (`cases, .cases), (`induction, .induction),
     (`decoders, .decoders), (`axioms, .axioms), (`gap, .gap),
     (`sizeOf, .sizeOf), (`ctorIdx, .ctorIndex), (`discr, .discr), (`inject, .inject), (`matching, .matching),
+    (`equations, .equations),
     (`evalCases, .evalCases), (`evalRec, .evalRec), (`reduce, .reduce), (`inhabited, .inhabited),
     (`proven, .proven)]
 
@@ -1119,6 +1122,90 @@ private def matching (r : Run) (m : Member) (params : Array Expr) (ty : Expr) : 
         check (mkConst ``Nat) "as a term" s!"exact match _spec_t with {alts "0"}"
         check (← mkArrow major (mkConst ``Nat)) "by `fun`" s!"exact fun {alts "0"}"
 
+/-- A recursive definition by `match` on a data member, at its indices -- at each constructor a
+number of its own, and the recursion at each field of the member -- has an equation at each
+constructor, which `rw` and `simp` use.  It is declared here and goes when the check does. -/
+private def definitionEquations (r : Run) (m : Member) (params : Array Expr) (ty : Expr) : TermElabM Unit := do
+  let cs := m.decl[4].getArgs
+  if cs.isEmpty then return
+  let saved ← getEnv
+  let log ← Core.getMessageLog
+  try
+    let lps := (← getConstInfo m.name).levelParams
+    let us := lps.map mkLevelParam
+    let fn := m.name ++ `_specFn
+    let self ← mkConstWithLevelParams m.name
+    let fnTy ← forallTelescope ty fun idx _ => do
+      withLocalDeclD `t (mkAppN self (params ++ idx)) fun t =>
+        withInfos (params ++ idx) (fun _ => .default) do
+          instantiateMVars (← mkForallFVars (params ++ idx ++ #[t]) (mkConst ``Nat))
+    -- the indices a recursive field is at
+    let recursive? (f : Expr) : MetaM (Option (Array Expr)) := do
+      let fty ← instantiateMVars (← inferType f)
+      unless fty.getAppFn.isConstOf m.name do return none
+      if fty.getAppNumArgs != params.size + (← forallTelescope ty fun idx _ => pure idx.size) then return none
+      unless fty.getAppArgs.extract 0 params.size == params do return none
+      return some (fty.getAppArgs.extract params.size fty.getAppNumArgs)
+    let nIdx ← forallTelescope ty fun idx _ => pure idx.size
+    let mut alts : String := ""
+    for c in cs, k in [:cs.size] do
+      alts := alts ++ (← elabCtor m params c fun fields _ => do
+        -- the parameters the constructor takes explicitly, an index all have alike among them
+        let before ← forallBoundedTelescope (← getConstInfo (m.name ++ c[3].getId)).type params.size fun xs _ =>
+          xs.filterM fun x => return (← x.fvarId!.getDecl).binderInfo.isExplicit
+        let mut pats := String.join (before.toList.map fun _ => " _")
+        let mut rhs := s!"{k}"
+        for f in fields, j in [:fields.size] do
+          let rec? := (← recursive? f).isSome
+          if (← f.fvarId!.getDecl).binderInfo.isExplicit then
+            pats := pats ++ (if rec? then s!" _f{j}" else " _")
+            if rec? then
+              let holes := " ".intercalate (List.replicate (params.size + nIdx) "_")
+              rhs := s!"_specFn {holes} _f{j} + ({rhs})"
+        pure s!" | {patName (m.name ++ c[3].getId)}{pats} => {rhs}")
+    let src ← match Parser.runParserCategory (← getEnv) `term s!"match _spec_t with{alts}" with
+      | .ok s => pure s
+      | .error e => throwError e
+    let value ← forallTelescope ty fun idx _ => do
+      withLocalDeclD `_spec_t (mkAppN self (params ++ idx)) fun t =>
+        withAuxDecl `_specFn fnTy fn fun f => do
+          let v ← Term.withoutErrToSorry <| Term.elabTermEnsuringType src (mkConst ``Nat)
+          Term.synthesizeSyntheticMVarsNoPostponing
+          let v ← instantiateMVars (← mkLambdaFVars (params ++ idx ++ #[t]) (← instantiateMVars v))
+          return v.replaceFVar f (mkConst fn us)
+    let rest ← withTheReader Core.Context (fun c => { c with maxHeartbeats := 200000 * 1000 }) <|
+      withCurrHeartbeats <| tryCatchRuntimeEx
+        (do
+          addPreDefinitions ({}, {}) #[{
+            ref := .missing, kind := .def, levelParams := lps, modifiers := { computeKind := .noncomputable }
+            declName := fn, binders := .missing, type := fnTy, value, termination := .none }]
+          pure none)
+        (fun e => pure (some e.toMessageData))
+    if let some e := rest then
+      problem r .equations m!"a recursion by `match` on a `{m.name}` is not taken: {e}"
+      return
+    let rw_ ← tacticOf s!"rw [{patName fn}]"
+    let simp_ ← tacticOf s!"simp [{patName fn}]"
+    for c in cs, k in [:cs.size] do
+      let goal ← elabCtor m params c fun fields res => do
+        let mut rhs := mkNatLit k
+        for f in fields do
+          unless (← f.fvarId!.getDecl).binderInfo.isExplicit do continue
+          if let some idx ← recursive? f then
+            rhs ← mkAdd (mkAppN (mkConst fn us) (params ++ idx ++ #[f])) rhs
+        let app := mkAppN (mkConst (m.name ++ c[3].getId) us) (params ++ fields)
+        let lhs := mkAppN (mkConst fn us) (params ++ res.getAppArgs.extract params.size res.getAppNumArgs ++ #[app])
+        instantiateMVars (← mkForallFVars fields (← mkEq lhs rhs))
+      for (tac, how) in [(rw_, "rw"), (simp_, "simp")] do
+        let ok ← try closes goal (← `(tactic| (intros; $(⟨tac⟩):tactic))) catch _ => pure false
+        unless ok do
+          problem r .equations m!"`{how}` does not have the equation at `{m.name ++ c[3].getId}` of a recursion by `match`"
+  catch e =>
+    problem r .equations m!"a recursion by `match` on a `{m.name}` does not go through: {e.toMessageData}"
+  finally
+    setEnv saved
+    Core.setMessageLog log
+
 /-- Whether `a`, where a constructor concludes, is something Lean's `cases` cannot solve against
 another's: neither a variable nor a constructor applied, nor a numeral or `n + 1`. -/
 private partial def isComputedIndex (fields : Array Expr) (a : Expr) : MetaM Bool := do
@@ -1848,6 +1935,7 @@ def specify (r : Run) (elems : Array Syntax) (sectionVars : Array Expr) (native 
     ctorIdxRules r m params
     discrimination r m params
     matchingAtIndex r m params tys[k]!
+    definitionEquations r m params tys[k]!
     computing r m values
   for k in [:members.size] do
     matching r members[k]! params tys[k]!

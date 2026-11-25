@@ -108,7 +108,7 @@ extending a context takes a type at it. -/
 namespace Tied
 set_option mumi.mahlo false
 
-mumi_spec
+mumi_spec (xfail := [equations])
 mutual
 inductive Ctx : Type where
   | nil : Ctx

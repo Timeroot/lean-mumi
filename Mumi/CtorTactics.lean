@@ -244,6 +244,18 @@ private def indexedAtEncoded? (x : Expr) : MetaM (Option InductiveVal) := do
       return (r.getAppArgs.extract ii.numParams r.getAppNumArgs).any (mentionsEncodedCtor env)
   return if concludes then some ii else none
 
+/-- A member at an index that is a constructor of an encoded member, `Ty (.ext c a)`, its view and
+the function to that: Lean's `cases` and `match` would solve that index by unfolding it. -/
+private def viewedAtEncoded? (x : Expr) : MetaM (Option (Name × InductiveVal × Name)) := do
+  let ty ← instantiateMVars (← inferType x)
+  let .const m _ := ty.getAppFn | return none
+  let env ← getEnv
+  let some (view, viewFn) := viewOf? env m | return none
+  let some (.inductInfo vi) := env.find? view | return none
+  let args := ty.getAppArgs
+  unless (args.extract vi.numParams args.size).any (mentionsEncodedCtor env) do return none
+  return some (m, vi, viewFn)
+
 /-- `cases` on `major`, whose index is a constructor of an encoded member: each of its
 inductive's constructors with the name it has, and what is left once its indices are
 solved, none where they cannot be. -/
@@ -254,8 +266,8 @@ private def casesIndexed (g : MVarId) (major : FVarId) (ii : InductiveVal)
   let mut out := #[]
   for sub in subs, c in ii.ctors do
     let mut m := sub.mvarId
-    -- the indices stand for what the case's constructor concludes at now
-    for ix in s.indicesFVarIds do
+    -- the indices stand for what the case's constructor concludes at now, a later one over an earlier
+    for ix in s.indicesFVarIds.reverse do
       if let some (.fvar y) := sub.subst.find? ix then m ← m.tryClear y
       else m ← m.tryClear ix
     -- a field that came out as something else keeps its name, for that
@@ -327,7 +339,8 @@ private def givenNamesOf (ii : InductiveVal) (alts : Array Syntax) : Array AltVa
 /-- Whether `cases` on the local `h` needs doing here. -/
 private def wantedHere (h : FVarId) : MetaM Bool := do
   let hE := mkFVar h
-  return (← encodedSides? hE).isSome || (← overNativeCtors hE) || (← indexedAtEncoded? hE).isSome
+  return (← encodedSides? hE).isSome || (← overNativeCtors hE) || (← indexedAtEncoded? hE).isSome ||
+    (← viewedAtEncoded? hE).isSome
 
 /-- `cases`, on the local `h`, where it needs doing here; `false` where it is Lean's.  Each
 goal it leaves is under the alternative for its case, if there are any. -/
@@ -347,7 +360,17 @@ private def casesHere (h : FVarId) (alts : Array Syntax) : TacticM Bool := withM
       else runAlts alts #[(`Eq.refl, goals)]
     setGoals (rest ++ others)
     return true
-  let some ii ← indexedAtEncoded? hE | return false
+  -- a member, through its view
+  let (g, h, ii) ← match ← viewedAtEncoded? hE with
+    | some (m, vi, viewFn) =>
+      let us := (← instantiateMVars (← inferType hE)).getAppFn.constLevels!
+      let v := mkAppN (mkConst viewFn us) ((← instantiateMVars (← inferType hE)).getAppArgs.push hE)
+      let _ := m
+      let (v, g) ← (← g.assert `v (← inferType v) v).intro1
+      pure (g, v, vi)
+    | none =>
+      let some ii ← indexedAtEncoded? hE | return false
+      pure (g, h, ii)
   let cases ← casesIndexed g h ii (givenNamesOf ii alts)
   let rest ← if alts.isEmpty then pure (cases.toList.flatMap (·.2)) else runAlts alts cases
   setGoals (rest ++ others)
@@ -557,6 +580,8 @@ leading binders are parameters that are not the pattern's. -/
 private structure Split where
   ctors : List Name
   numParams : Nat
+  /-- The function to the view it is split through, for a member at an index that is a constructor. -/
+  view? : Option Name := none
 
 /-- A pattern a field can be bound by, with no further `match`: `_`, or a name that is not a
 constructor's or a `[match_pattern]`'s, which is Lean's rule for a variable in a pattern. -/
@@ -608,13 +633,17 @@ private def splitRows (sp : Split) (others : Array Syntax) (at_ : Nat) (rows : A
         let pad := Array.replicate (n - written.size) holePat
         here := here.push { pats := written ++ pad ++ rest, rhs := r.rhs }
     if here.isEmpty then continue
+    -- one that takes anything leaves nothing to those after it
+    let mut live : Array Row := #[]
+    for r in here do
+      live := live.push r
+      if ← r.pats.allM bindsOnly then break
+    for r in here.extract live.size here.size do shadowed := shadowed.push r.rhs
+    here := live
     let _ := named
     let first := here[0]!
     let (vars, body) ← do
       if others.isEmpty && (← first.pats.allM bindsOnly) then
-        -- it takes everything of this constructor, so no later row gets any
-        for r in here.extract 1 here.size do
-          shadowed := shadowed.push r.rhs
         pure (first.pats, ← leaf first.rhs)
       else
         let ys ← (Array.range n).mapM fun _ => do
@@ -673,6 +702,14 @@ private def propMember? (x : Expr) : MetaM (Option Split) := do
   if ctors.any (hasMatchPatternAttribute env) then return none
   return some { ctors, numParams := 0 }
 
+/-- The same, for a pattern: an argument the view carries as a parameter is not one's to have. -/
+private def viewedSplit? (x : Expr) : MetaM (Option Split) := do
+  let some (m, vi, viewFn) ← viewedAtEncoded? x | return none
+  let ctors := vi.ctors.map (·.replacePrefix vi.name m)
+  for c in ctors, vc in vi.ctors do
+    unless (← explicitFields 0 c) == (← explicitFields 0 vc) do return none
+  return some { ctors, numParams := 0, view? := some viewFn }
+
 /-- The one discriminant to split at, if any: a local whose type is at such an index, or a
 `Prop` member. -/
 private def discrToSplit? (discrs : Array Syntax) : TermElabM (Option (Nat × Syntax × Split)) := do
@@ -684,6 +721,7 @@ private def discrToSplit? (discrs : Array Syntax) : TermElabM (Option (Nat × Sy
     let some x := (← getLCtx).findFromUserName? t.getId | continue
     if let some ii ← indexedAtEncoded? x.toExpr then
       return some (i, t, { ctors := ii.ctors, numParams := ii.numParams })
+    if let some sp ← viewedSplit? x.toExpr then return some (i, t, sp)
     if let some sp ← propMember? x.toExpr then return some (i, t, sp)
   return none
 
@@ -721,13 +759,27 @@ private def letNamed (discrs : Array Syntax) (at_ : Nat) (rows : Array Row) :
     out := out.push { pats := keep.map (r.pats[·]!), rhs }
   return (keep.map (discrs[·]!), keep.idxOf at_, out)
 
-/-- `rhs`, without the `clear% x` an equation-style definition wraps it in: `cases` has taken
-`x` already. -/
+/-- `rhs`, without the `clear% x` an equation-style definition wraps it in, however deep a `match`
+compiled on the way has put it: `cases` has taken `x` already. -/
 private partial def withoutClear (x : Syntax) (rhs : Syntax) : Syntax :=
-  if rhs.isOfKind ``Parser.Term.clear then
-    if rhs[1].getId == x.getId then withoutClear x rhs[3]
-    else rhs.setArg 3 (withoutClear x rhs[3])
-  else rhs
+  if rhs.isOfKind ``Parser.Term.clear && rhs[1].getId == x.getId then withoutClear x rhs[3]
+  else match rhs with
+    | .node i k args => .node i k (args.map (withoutClear x))
+    | s => s
+
+/-- A `match` on a member beside its view (`Mumi.MatchView`) is one on the member: what is asked
+of the view is asked of it. -/
+private def mergeView (discrs : Array Syntax) (at_ : Nat) (t : Syntax) (viewFn : Name) (rows : Array Row) :
+    TermElabM (Array Syntax × Array Row) := do
+  let mut found := none
+  for d in discrs, i in [:discrs.size] do
+    let e := d[1]
+    unless e.isOfKind ``Parser.Term.app && e[0].isIdent && e[1].getNumArgs == 1 do continue
+    unless e[1][0].isIdent && e[1][0].getId == t.getId do continue
+    if (← resolveGlobalConst e[0]).contains viewFn then found := some i
+  let some j := found | return (discrs, rows)
+  let rows := rows.map fun r => { r with pats := (r.pats.set! at_ r.pats[j]!).eraseIdx! j }
+  return (discrs.eraseIdx! j, rows)
 
 /-- The rows of `alts`, one to a pattern list. -/
 private def rowsOf (alts : Array Syntax) (numDiscrs : Nat) (x : Syntax) : Option (Array Row) := Id.run do
@@ -748,6 +800,9 @@ def elabMatchAtIndex : Term.TermElab := fun stx expectedType? => do
   let some (at_, t, sp) ← discrToSplit? discrs | throwUnsupportedSyntax
   let alts := stx[5][0].getArgs
   let some rows := rowsOf alts discrs.size t | throwUnsupportedSyntax
+  let (discrs, rows) ← match sp.view? with
+    | some v => mergeView discrs at_ t v rows
+    | none => pure (discrs, rows)
   let (discrs, at_, rows) := dropUnasked discrs at_ rows
   let (discrs, at_, rows) ← letNamed discrs at_ rows
   let others := (discrs.eraseIdx! at_)
@@ -765,7 +820,10 @@ def elabMatchAtIndex : Term.TermElab := fun stx expectedType? => do
     let m := m.setArg 5 (m[5].setArg 0 (mkNullNode alts))
     `(Lean.Parser.Tactic.tacticSeq| exact $(⟨m⟩):term)
   let some caseAlts ← splitRows sp others at_ rows leaf inner | throwUnsupportedSyntax
-  let tac ← `(by cases $(⟨t⟩):ident with $(caseAlts.map (⟨·⟩)):inductionAlt*)
+  let tac ← match sp.view? with
+    | none => `(by cases $(⟨t⟩):ident with $(caseAlts.map (⟨·⟩)):inductionAlt*)
+    | some v =>
+      `(by have v := $(mkCIdent v) $(⟨t⟩):ident; cases v with $(caseAlts.map (⟨·⟩)):inductionAlt*)
   trace[Mumi.view] "a `match` at an index, by `cases`:{indentD m!"{tac}"}"
   Term.elabTerm tac expectedType?
 
@@ -785,7 +843,11 @@ def evalMatchAtIndex : Tactic := fun stx => withMainContext do
   let inner (_ : Array Syntax) (_ : Array Row) : TermElabM Syntax := throwUnsupportedSyntax
   let some caseAlts ← Term.withoutErrToSorry <| splitRows sp others at_ rows leaf inner
     | throwUnsupportedSyntax
-  evalTactic (← `(tactic| cases $(⟨t⟩):ident with $(caseAlts.map (⟨·⟩)):inductionAlt*))
+  match sp.view? with
+  | none => evalTactic (← `(tactic| cases $(⟨t⟩):ident with $(caseAlts.map (⟨·⟩)):inductionAlt*))
+  | some v =>
+    evalTactic (← `(tactic| have v := $(mkCIdent v) $(⟨t⟩):ident))
+    evalTactic (← `(tactic| cases v with $(caseAlts.map (⟨·⟩)):inductionAlt*))
 
 /-- `(X.c₁ .. = X.c₂ ..) = False`, for two different constructors of an encoded member. -/
 simproc [simp] ctorIdxNoConfusion (_ = _) := fun e => do

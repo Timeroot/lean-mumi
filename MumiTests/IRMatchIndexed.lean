@@ -113,6 +113,50 @@ example (c) (a b : Ty c) : top _ (.wk c a b) = 2 := by rw [top]
 -- the decoder still computes
 example : El .nil (.base .nil) := (5 : Nat)
 example : El (.ext .nil (.base _)) (.wk _ _ (.base _)) = Nat := rfl
+/-! At an index that is a constructor of a carrier. -/
+
+def un (c : Ctx) (a : Ty c) : Ty (.ext c a) → Nat
+  | .base _ => 1
+  | .wk _ _ b => 2
+  | .arr _ a b => 3
+example (c) (a b : Ty c) : un c a (.wk c a b) = 2 := by rw [un]
+def unr (c : Ctx) (a : Ty c) : Ty (.ext c a) → Nat
+  | .base _ => 1
+  | .wk _ _ b => 2
+  | .arr _ d b => unr c a d + 1
+example (c) (a b : Ty c) : unr c a (.wk c a b) = 2 := by rw [unr]
+example (c) (a : Ty c) (d b) : unr c a (.arr _ d b) = unr c a d + 1 := by simp [unr]
+def strip (c : Ctx) (a : Ty c) : Ty (.ext c a) → Ty c
+  | .base _ => a
+  | .wk _ _ b => b
+  | .arr _ d b => strip c a d
+example (c) (a b : Ty c) : strip c a (.wk c a b) = b := by simp [strip]
+-- the case the index rules out is not asked for
+def atNil : Ty .nil → Nat
+  | .base _ => 1
+  | .arr _ d b => atNil d
+example (a : Ty .nil) : 0 = 0 := by
+  match a with
+  | .base _ => rfl
+  | .arr _ d b => rfl
+example (c) (a : Ty c) (t : Ty (.ext c a)) : 0 < unr c a t := by
+  match t with
+  | .base _ => simp [unr]
+  | .wk _ _ b => simp [unr]
+  | .arr _ a b => simp [unr]
+example (c) (a : Ty c) (t : Ty (.ext c a)) : 0 < unr c a t := by
+  cases t with
+  | base => simp [unr]
+  | wk => simp [unr]
+  | arr => simp [unr]
+-- and with the index taken apart beside it, or a field
+def two : (c : Ctx) → Ty c → Nat
+  | .ext _ _, .wk c a b => 1
+  | _, _ => 0
+def nest (c : Ctx) (a : Ty c) : Ty (.ext c a) → Nat
+  | .wk _ _ (.base _) => 2
+  | .wk _ _ _ => 5
+  | _ => 3
 end Contexts
 
 end Upper
@@ -221,8 +265,117 @@ example (c) (a b : Ty c) : top _ (.wk c a b) = 2 := by rw [top]
 -- the decoder still computes
 example : El .nil (.base .nil) := (5 : Nat)
 example : El (.ext .nil (.base _)) (.wk _ _ (.base _)) = Nat := rfl
+/-! At an index that is a constructor of a carrier. -/
+
+def un (c : Ctx) (a : Ty c) : Ty (.ext c a) → Nat
+  | .base _ => 1
+  | .wk _ _ b => 2
+  | .arr _ a b => 3
+example (c) (a b : Ty c) : un c a (.wk c a b) = 2 := by rw [un]
+def unr (c : Ctx) (a : Ty c) : Ty (.ext c a) → Nat
+  | .base _ => 1
+  | .wk _ _ b => 2
+  | .arr _ d b => unr c a d + 1
+example (c) (a b : Ty c) : unr c a (.wk c a b) = 2 := by rw [unr]
+example (c) (a : Ty c) (d b) : unr c a (.arr _ d b) = unr c a d + 1 := by simp [unr]
+def strip (c : Ctx) (a : Ty c) : Ty (.ext c a) → Ty c
+  | .base _ => a
+  | .wk _ _ b => b
+  | .arr _ d b => strip c a d
+example (c) (a b : Ty c) : strip c a (.wk c a b) = b := by simp [strip]
+-- the case the index rules out is not asked for
+def atNil : Ty .nil → Nat
+  | .base _ => 1
+  | .arr _ d b => atNil d
+example (a : Ty .nil) : 0 = 0 := by
+  match a with
+  | .base _ => rfl
+  | .arr _ d b => rfl
+example (c) (a : Ty c) (t : Ty (.ext c a)) : 0 < unr c a t := by
+  match t with
+  | .base _ => simp [unr]
+  | .wk _ _ b => simp [unr]
+  | .arr _ a b => simp [unr]
+example (c) (a : Ty c) (t : Ty (.ext c a)) : 0 < unr c a t := by
+  cases t with
+  | base => simp [unr]
+  | wk => simp [unr]
+  | arr => simp [unr]
+-- and with the index taken apart beside it, or a field
+def two : (c : Ctx) → Ty c → Nat
+  | .ext _ _, .wk c a b => 1
+  | _, _ => 0
+def nest (c : Ctx) (a : Ty c) : Ty (.ext c a) → Nat
+  | .wk _ _ (.base _) => 2
+  | .wk _ _ _ => 5
+  | _ => 3
 end Contexts
 
 end Lower
+
+/-! Induction-induction, with no decoder. -/
+
+namespace Plain
+mumi_spec
+mutual
+inductive Ctx : Type where
+  | nil : Ctx
+  | ext (c : Ctx) (a : Ty c) : Ctx
+inductive Ty : Ctx → Type where
+  | base (c : Ctx) : Ty c
+  | wk (c : Ctx) (a b : Ty c) : Ty (.ext c a)
+  | arr (c : Ctx) (a : Ty c) (b : Ty c) : Ty c
+end
+/-! At an index that is a constructor of a carrier. -/
+
+def un (c : Ctx) (a : Ty c) : Ty (.ext c a) → Nat
+  | .base _ => 1
+  | .wk _ _ b => 2
+  | .arr _ a b => 3
+example (c) (a b : Ty c) : un c a (.wk c a b) = 2 := by rw [un]
+def unr (c : Ctx) (a : Ty c) : Ty (.ext c a) → Nat
+  | .base _ => 1
+  | .wk _ _ b => 2
+  | .arr _ d b => unr c a d + 1
+example (c) (a b : Ty c) : unr c a (.wk c a b) = 2 := by rw [unr]
+example (c) (a : Ty c) (d b) : unr c a (.arr _ d b) = unr c a d + 1 := by simp [unr]
+def strip (c : Ctx) (a : Ty c) : Ty (.ext c a) → Ty c
+  | .base _ => a
+  | .wk _ _ b => b
+  | .arr _ d b => strip c a d
+example (c) (a b : Ty c) : strip c a (.wk c a b) = b := by simp [strip]
+-- the case the index rules out is not asked for
+def atNil : Ty .nil → Nat
+  | .base _ => 1
+  | .arr _ d b => atNil d
+example (a : Ty .nil) : 0 = 0 := by
+  match a with
+  | .base _ => rfl
+  | .arr _ d b => rfl
+example (c) (a : Ty c) (t : Ty (.ext c a)) : 0 < unr c a t := by
+  match t with
+  | .base _ => simp [unr]
+  | .wk _ _ b => simp [unr]
+  | .arr _ a b => simp [unr]
+example (c) (a : Ty c) (t : Ty (.ext c a)) : 0 < unr c a t := by
+  cases t with
+  | base => simp [unr]
+  | wk => simp [unr]
+  | arr => simp [unr]
+-- and with the index taken apart beside it, or a field
+def two : (c : Ctx) → Ty c → Nat
+  | .ext _ _, .wk c a b => 1
+  | _, _ => 0
+def nest (c : Ctx) (a : Ty c) : Ty (.ext c a) → Nat
+  | .wk _ _ (.base _) => 2
+  | .wk _ _ _ => 5
+  | _ => 3
+-- two fields recursed at, whose equations took Lean longer than it has
+def size : (c : Ctx) → Ty c → Nat
+  | _, .base _ => 0
+  | _, .wk _ a b => size _ b + (size _ a + 1)
+  | _, .arr _ a b => size _ b + (size _ a + 1)
+example (c) (a b : Ty c) : size c (.arr c a b) = size c b + (size c a + 1) := by rw [size]
+end Plain
 
 end MumiTests.IRMatchIndexed

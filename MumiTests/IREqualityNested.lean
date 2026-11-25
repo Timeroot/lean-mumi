@@ -16,7 +16,7 @@ namespace Upper
 set_option mumi.mahlo false
 
 namespace EqFirst
-mumi_spec (simp := [A.rec_a1, A.casesOn_a1])
+mumi_spec (simp := [A.rec_a1, A.casesOn_a1]) (xfail := [equations])
 mutual
 inductive A : Type where
   | a0 : A
@@ -48,7 +48,7 @@ example (x y h xs) : sides (.a1 x y h xs) = some (x, y) := by simp [sides]
 end EqFirst
 
 namespace ListFirst
-mumi_spec (simp := [A.rec_a1, A.casesOn_a1])
+mumi_spec (simp := [A.rec_a1, A.casesOn_a1]) (xfail := [equations])
 mutual
 inductive A : Type where
   | a0 : A
@@ -84,7 +84,7 @@ end Apart
 /-! A `Prop` member beside both, parameters, and two carriers with an equation at each. -/
 
 namespace Several
-mumi_spec (simp := [A.rec_a1, A.casesOn_a1, B.rec_mk, B.casesOn_mk])
+mumi_spec (simp := [A.rec_a1, A.casesOn_a1, B.rec_mk, B.casesOn_mk]) (xfail := [equations])
 mutual
 inductive A (α : Type u) : Type u where
   | a0 (i : α) : A α
@@ -133,7 +133,7 @@ end NoEquation
 /-! The right side a constructor. -/
 
 namespace AtNested
-mumi_spec (simp := [A.rec_a1, A.casesOn_a1])
+mumi_spec (simp := [A.rec_a1, A.casesOn_a1]) (xfail := [equations])
 mutual
 inductive A : Type where
   | a0 : A
@@ -235,7 +235,7 @@ end Apart
 /-! A `Prop` member beside both, parameters, and two carriers with an equation at each. -/
 
 namespace Several
-mumi_spec (simp := [A.rec_a1, A.casesOn_a1, B.rec_mk, B.casesOn_mk])
+mumi_spec (simp := [A.rec_a1, A.casesOn_a1, B.rec_mk, B.casesOn_mk]) (xfail := [equations])
 mutual
 inductive A (α : Type u) : Type u where
   | a0 (i : α) : A α

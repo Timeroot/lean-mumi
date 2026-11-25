@@ -17,7 +17,7 @@ set_option mumi.mahlo true
 
 namespace TangleL
 
-mumi_spec
+mumi_spec (xfail := [equations])
 mutual
 inductive A : Type where
   | nil : A

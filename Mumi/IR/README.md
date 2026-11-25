@@ -252,6 +252,9 @@ Its restrictions, beyond the general ones below:
   (`MumiTests/IRMatchIndexed.lean`). In lower mode a carrier with a constructor at an index
   that has its type only by a decoder computing, `(c, d)` at `F (cons c d)`, is matched by
   `cases` instead, and has only the one equation.
+- `match` and `cases` at an index that is a constructor, on a `Ty (.ext c a)`, solve it by the
+  constructor's injectivity (`Mumi/CtorTactics.lean`), through the view.  `rw` has an equation
+  for each constructor the index leaves; `simp` has them where the definition recurses.
 
 ## Components, and members in different universes
 

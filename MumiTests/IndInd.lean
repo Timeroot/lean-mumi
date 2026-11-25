@@ -1247,7 +1247,7 @@ def Tag : Type := Nat
 
 namespace Inner
 
-mumi_spec
+mumi_spec (xfail := [equations])
 mutual
 inductive Tag : Type where
   | mk : Tag

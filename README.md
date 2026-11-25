@@ -822,6 +822,8 @@ restriction lifted:
   constructors (`contradiction`, `injection`, `cases`, `rcases`, `simp`, …);
 - `cases` on every member, and `induction` on a lone one; `match` on every member
   as a term, a tactic and a `fun`, and at an index that is a constructor;
+- a recursive definition by `match` on every data member has an equation at each
+  constructor, which `rw` and `simp` use;
 - each rule -- a recursor's and a `casesOn`'s at each constructor, a decoder's at
   each clause -- by `rfl` in the kernel;
 - computing: `casesOn`, `rec` and `recOn` run on a value of each constructor, the

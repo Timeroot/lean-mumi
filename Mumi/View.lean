@@ -1353,18 +1353,15 @@ def addViewRulesByRfl (mem : Name) (ctors : Array Name) : MetaM Unit := do
         else byRfl
       simpAttr.add name default .global
 
-/-- A constructor of a member at an index that is not a variable has a `match` compared with what
-it concludes at, by unfolding the view, and a recursion by unfolding the measure; where `X.ctorIdx`
-is kept from that (`addCtorIdxByCases`) they are too, what they compute to being said by rules. -/
-def sealAtTerms (members : Array (Name × Array Name)) : MetaM Unit := do
+/-- A `match` on an indexed member has the indices compared, by unfolding the view, and a recursion
+by unfolding the measure; where `X.ctorIdx` is kept from that (`addCtorIdxByCases`) they are too,
+what they compute to being said by rules. -/
+def sealIndexed (numParams : Nat) (members : Array (Name × Array Name)) : MetaM Unit := do
   for (mem, ctors) in members do
     let idx := mem ++ `ctorIdx
     unless (← getEnv).contains idx do continue
     unless (← getReducibilityStatus idx) == .irreducible do continue
-    let atTerm ← ctors.anyM fun c => do
-      forallTelescope (← getConstInfo c).type fun xs r =>
-        return r.getAppArgs.any (!xs.contains ·)
-    unless atTerm do continue
+    if (← getConstInfo mem).type.getNumHeadForalls == numParams then continue
     let ruled (n : Name) (rule : Name → Name) : MetaM Bool := do
       let env ← getEnv
       return env.contains n && ctors.all fun c => env.contains (rule c)
@@ -1391,7 +1388,7 @@ def addFactsOverRec (numParams : Nat) (members : Array (Name × Array Name)) : T
     discard <| attempt? `Mumi.view m!"no measure for `{mem}`" <| addMeasureByRec numParams mem
   for (mem, ctors) in members do
     addMeasureSpecs numParams mem ctors (first := (members[0]?.map (·.1)).getD mem)
-  sealAtTerms members
+  sealIndexed numParams members
 
 /-- A measure for each member encoded as a subtype, and `X.c.sizeOf_spec`.  After the block's
 rules are published: the recursor's measure is proved by them where it does not compute. -/
@@ -1441,7 +1438,8 @@ def addViews (numParams : Nat) (members : Array (Name × Array Name)) : TermElab
     let some c := ctors[0]? | return false
     return !((← getEnv).find? c).any (·.isCtor)
   for (mem, ctors) in members do
-    discard <| attempt? `Mumi.view m!"no view for `{mem}`" <| addView numParams mem ctors
+    if ← attempted `Mumi.view m!"no view for `{mem}`" <| addView numParams mem ctors then
+      addViewRulesByRfl mem ctors
   for (mem, ctors) in members do
     discard <| attempt? `Mumi.view m!"no `casesOn` for `{mem}`" <|
       addMajorFirst numParams mem (mem ++ `casesD) (mem ++ `casesOn)
