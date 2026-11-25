@@ -7032,107 +7032,156 @@ private def emitIndexedBRecOn (p : Plan) (preRecUnivs : Nat) (b : Block) (i : Na
           (← mkForallFVars args (eqOf outerRF t))
           (← mkLambdaFVars args (mkAppN eqVal (opened dStep t)))
 
+/-- One of the members a course-of-values recursion is over: the member, its wrapper, its recursor,
+and its case split, each of the two with its minor premises before its major. -/
+structure BRecOnMember where
+  name : Name
+  sub : Name
+  recN : Name
+  casesN : Name
+  deriving Inhabited
+
 /--
-`below`, `brecOn.go`, `brecOn` and `brecOn.eq` for the wrapper `n` of a member whose arguments are
-its `numParams` parameters, at level parameters `us` and in `level`, which is what lets a definition
-by recursion over the member be structural: by its one-motive recursor `recD` and case split
-`casesD`, whose minor premises come before the major. -/
-def addBRecOn (numParams : Nat) (us : List Name) (level : Level) (n recD casesD : Name) : MetaM Unit := do
-  let nArgs := numParams
-  let recInfo ← getConstInfo recD
-  let casesInfo ← getConstInfo casesD
+`below`, `brecOn.go`, `brecOn` and `brecOn.eq` for the wrappers of members whose arguments are
+their `numParams` parameters, at level parameters `us` and in `level`, which is what lets a definition
+by recursion over the members be structural.  There is one table for them all, as Lean's has for a
+mutual block, and it keeps nothing on a member a recursor also has a motive for and which is not
+among them. -/
+def addBRecOn (numParams : Nat) (us : List Name) (level : Level) (mems : Array BRecOnMember) : MetaM Unit := do
   let { lps, lvl, w, ls } := brecOnLevelsAt us level
-  -- which of an eliminator's levels is its motive's
-  let motiveLvl (info : ConstantInfo) : MetaM Name :=
-    forallBoundedTelescope info.type (some (numParams + 1)) fun xs _ => do
-      forallTelescope (← inferType xs.back!) fun _ concl => do
-        let .sort (.param p) := concl
-          | throwError "`{info.name}` does not take its motive into a level of its own"
-        return p
-  let recMLvl ← motiveLvl recInfo
-  let casesMLvl ← motiveLvl casesInfo
-  forallBoundedTelescope (← getConstInfo n).type nArgs fun ps _ => do
-    let sub := mkAppN (mkConst n (us.map Level.param)) ps
-    withLocalDecl `motive .implicit (← mkArrow sub (mkSort lvl)) fun motive => do
-      let belowOf (t : Expr) : Expr := mkAppN (mkConst (n ++ `below) ls) (ps ++ #[motive, t])
-      -- `X.recD` or `X.casesD` at motive level `l`, with `motiveOf` for the
-      -- motive and `mk` for each minor premise, stopping short of the major
-      let build (info : ConstantInfo) (mlvl : Name) (l : Level) (motiveOf : Expr → MetaM Expr)
-          (subst : Expr → Expr) (second : Expr → Expr → Array Expr → Expr)
-          (mk : Expr → Array Expr → Array Expr → MetaM Expr) : MetaM Expr := do
-        let us := info.levelParams.map fun q => if q == mlvl then l else .param q
-        let ty ← instantiateForall (info.instantiateTypeLevelParams us) ps
+  let nArgs := numParams
+  let some m₀ := mems[0]? | return
+  forallBoundedTelescope (← getConstInfo m₀.sub).type nArgs fun ps _ => do
+    let subs := mems.map fun m => mkAppN (mkConst m.sub (us.map Level.param)) ps
+    let motName (k : Nat) := if mems.size == 1 then `motive else Name.mkSimple s!"motive_{k + 1}"
+    let motDecls ← subs.mapIdxM fun k sub => do
+      let ty ← mkArrow sub (mkSort lvl)
+      pure (motName k, BinderInfo.implicit, fun (_ : Array Expr) => (pure ty : MetaM Expr))
+    withLocalDecls motDecls fun motives => do
+      let belowOf (k : Nat) (t : Expr) : Expr :=
+        mkAppN (mkConst (mems[k]!.sub ++ `below) ls) (ps ++ motives.push t)
+      -- a member's recursor or case split at motive level `l`, with `motiveOf` for the motives of
+      -- `mems` and `mk` for their minor premises, stopping short of the major
+      let build (name : Name) (l : Level) (motiveOf : Nat → Expr → MetaM Expr)
+          (second : Nat → Expr → Expr → Array Expr → Expr)
+          (mk : Nat → Expr → Array Expr → Array Expr → MetaM Expr) : MetaM Expr := do
+        let info ← getConstInfo name
+        let ty ← instantiateForall info.type ps
+        -- the motives, and which level of the eliminator's the ones of `mems` are in
+        let (whose, lvls) ← forallTelescope ty fun xs _ => do
+          let mut whose : Array (Option Nat) := #[]
+          let mut lvls : Array Name := #[]
+          for x in xs do
+            let some (s, dom?) ← forallTelescope (← inferType x) (fun as c => do
+                unless c.isSort do return none
+                return some (c.sortLevel!, ← as.back?.mapM inferType)) | break
+            let k? := dom?.bind fun d => d.getAppFn.constName?.bind fun c =>
+              mems.findIdx? fun m => m.name == c || m.sub == c
+            if k?.isSome then
+              let .param q := s
+                | throwError "`{name}` does not take its motive into a level of its own"
+              lvls := lvls.push q
+            whose := whose.push k?
+          return (whose, lvls)
+        let lvlOf (q : Name) : Level :=
+          if lvls.contains q then l else if us.contains q then .param q else Level.one
+        let ty := ty.instantiateLevelParams info.levelParams (info.levelParams.map lvlOf)
         forallTelescope ty fun xs _ => do
-          let mot := xs[0]!
-          let motiveVal ← motiveOf (← inferType mot).bindingDomain!
-          let mut vals := #[]
-          for minor in xs.extract 1 (xs.size - 1) do
-            let v ← forallTelescope (← inferType minor) fun fields concl => do
-              let mut entries := #[]
-              let mut ihs := #[]
-              for f in fields do
-                let entry? ← forallTelescope (← inferType f) fun ys body => do
-                  unless body.isApp && body.getAppFn == mot do return none
-                  return some (← mkForallFVars ys (mkApp2 (mkConst ``PProd [lvl, w])
-                    (mkApp motive body.appArg!) (second f body.appArg! ys)))
-                if let some e := entry? then
-                  entries := entries.push e
-                  ihs := ihs.push f
-              mkLambdaFVars fields (← mk concl.appArg! entries ihs)
-            vals := vals.push (substMot mot subst v)
-          return mkAppN (mkConst info.name us) ((ps.push motiveVal) ++ vals)
+          let mots := xs.extract 0 whose.size
+          let mut vals : Array Expr := #[]
+          let substed (e : Expr) (vals : Array Expr) : MetaM Expr :=
+            Core.betaReduce (e.replaceFVars (xs.extract 0 vals.size) vals)
+          for x in mots, k? in whose do
+            let ty ← substed (← inferType x) vals
+            vals := vals.push (← match k? with
+              | some k => motiveOf k ty.bindingDomain!
+              | none => forallTelescope ty fun as c => mkLambdaFVars as (mkConst ``PUnit [c.sortLevel!]))
+          let motive? (e : Expr) : Option Nat := do
+            guard e.isApp
+            (← whose[← mots.idxOf? e.getAppFn]?)
+          for x in xs.extract mots.size xs.size do
+            let orig ← inferType x
+            unless ← forallTelescope orig fun _ c => pure (mots.contains c.getAppFn) do break
+            let ty ← substed orig vals
+            let before := vals
+            let n := orig.getNumHeadForalls
+            let v ← forallBoundedTelescope ty (some n) fun fields concl => do
+              forallBoundedTelescope orig (some n) fun fields₀ concl₀ => do
+                let some k := motive? concl₀
+                  | mkLambdaFVars fields (mkConst ``PUnit.unit [← getLevel concl])
+                let mut entries := #[]
+                let mut ihs := #[]
+                for f in fields₀, f' in fields do
+                  let entry? ← forallTelescope (← inferType f) fun ys body => do
+                    let some j := motive? body | return none
+                    return some (← mkForallFVars ys (mkApp2 (mkConst ``PProd [lvl, w])
+                      (mkApp motives[j]! body.appArg!) (second j f' body.appArg! ys)))
+                  if let some e := entry? then
+                    entries := entries.push e
+                    ihs := ihs.push f'
+                let v ← mk k concl₀.appArg! entries ihs
+                mkLambdaFVars fields
+                  (v.replaceFVars (fields₀ ++ xs.extract 0 before.size) (fields ++ before))
+            vals := vals.push v
+          return mkAppN (mkConst name (info.levelParams.map lvlOf)) (ps ++ vals)
       -- 1. the table: what is known about everything below `t`
-      let belowVal ← build recInfo recMLvl (mkLevelSucc w)
-        (fun dom => return .lam `t dom (mkSort w) .default)
-        (fun _ => mkSort w)
-        (fun f _ ys => mkAppN f ys)
-        (fun _ entries _ => return mkRowTy w entries)
-      let belowName := n ++ `below
-      addBRecOnPart belowName lps ps.size (isElim := true)
-        (← mkForallFVars (ps.push motive) (← mkArrow sub (mkSort w)))
-        (← mkLambdaFVars (ps.push motive) belowVal)
-      let fTy ← withLocalDeclD `t sub fun t => do
-        mkForallFVars #[t] (← mkArrow (belowOf t) (mkApp motive t))
-      withLocalDeclD `t sub fun t => withLocalDeclD `F fTy fun F => do
-        let args := ps ++ #[motive, t, F]
-        let pair (x : Expr) : Expr :=
-          mkApp2 (mkConst ``PProd [lvl, w]) (mkApp motive x) (belowOf x)
-        -- 2. one pass filling the table, which answers at `t` and hands back
-        -- the row it stood on so that the next constructor up can reuse it
-        let goVal ← build recInfo recMLvl w
-          (fun dom => withLocalDeclD `x dom fun x => mkLambdaFVars #[x] (pair x))
-          pair
-          (fun _ arg _ => belowOf arg)
-          (fun ctorApp entries ihs => do
-            let row := mkRow w (entries.zip ihs)
-            return mkApp4 (mkConst ``PProd.mk [lvl, w]) (mkApp motive ctorApp) (belowOf ctorApp)
-              (mkApp2 F ctorApp row) row)
-        let goName := n ++ `brecOn ++ `go
-        addBRecOnPart goName lps ps.size (isElim := false)
-          (← mkForallFVars args (pair t))
-          (← mkLambdaFVars args (mkApp goVal t))
-        -- 3. the answer alone, which is what the equation compiler applies
-        let brecName := n ++ `brecOn
-        let goApp (x : Expr) : Expr := mkAppN (mkConst goName ls) (ps ++ #[motive, x, F])
-        addBRecOnPart brecName lps ps.size (isElim := true)
-          (← mkForallFVars args (mkApp motive t))
-          (← mkLambdaFVars args
-            (mkApp3 (mkConst ``PProd.fst [lvl, w]) (mkApp motive t) (belowOf t) (goApp t)))
-        -- 4. and that the answer is the step applied to the row, which holds by
-        -- `rfl` at every constructor and is what the equations are unfolded with
-        let brecApp (x : Expr) : Expr := mkAppN (mkConst brecName ls) (ps ++ #[motive, x, F])
-        let eqOf (x : Expr) : Expr :=
-          mkApp3 (mkConst ``Eq [lvl]) (mkApp motive x) (brecApp x) (mkApp2 F x
-            (mkApp3 (mkConst ``PProd.snd [lvl, w]) (mkApp motive x) (belowOf x) (goApp x)))
-        let eqVal ← build casesInfo casesMLvl .zero
-          (fun dom => withLocalDeclD `x dom fun x => mkLambdaFVars #[x] (eqOf x))
-          eqOf
-          (fun f _ ys => mkAppN f ys)
-          (fun ctorApp _ _ => do
-            return mkApp2 (mkConst ``Eq.refl [lvl]) (mkApp motive ctorApp) (brecApp ctorApp))
-        addBRecOnEq (brecName ++ `eq) lps ps.size
-          (← mkForallFVars args (eqOf t))
-          (← mkLambdaFVars args (mkApp eqVal t))
+      for k in *...mems.size do
+        let belowVal ← build mems[k]!.recN (mkLevelSucc w)
+          (fun _ dom => return .lam `t dom (mkSort w) .default)
+          (fun _ f _ ys => mkAppN f ys)
+          (fun _ _ entries _ => return mkRowTy w entries)
+        addBRecOnPart (mems[k]!.sub ++ `below) lps ps.size (isElim := true)
+          (← mkForallFVars (ps ++ motives) (← mkArrow subs[k]! (mkSort w)))
+          (← mkLambdaFVars (ps ++ motives) belowVal)
+      let mut fDecls := #[]
+      for k in *...mems.size do
+        let ty ← withLocalDeclD `t subs[k]! fun t => do
+          mkForallFVars #[t] (← mkArrow (belowOf k t) (mkApp motives[k]! t))
+        let nm := if mems.size == 1 then `F else Name.mkSimple s!"F_{k + 1}"
+        fDecls := fDecls.push (nm, fun (_ : Array Expr) => (pure ty : MetaM Expr))
+      withLocalDeclsD fDecls fun fs => do
+        let pair (k : Nat) (x : Expr) : Expr :=
+          mkApp2 (mkConst ``PProd [lvl, w]) (mkApp motives[k]! x) (belowOf k x)
+        for k in *...mems.size do
+          let { sub := n, recN, casesN, .. } := mems[k]!
+          let motive := motives[k]!
+          withLocalDeclD `t subs[k]! fun t => do
+            let args := ps ++ motives ++ #[t] ++ fs
+            -- 2. one pass filling the table, which answers at `t` and hands back
+            -- the row it stood on so that the next constructor up can reuse it
+            let goVal ← build recN w
+              (fun j dom => withLocalDeclD `x dom fun x => mkLambdaFVars #[x] (pair j x))
+              (fun j _ arg _ => belowOf j arg)
+              (fun j ctorApp entries ihs => do
+                let row := mkRow w (entries.zip ihs)
+                return mkApp4 (mkConst ``PProd.mk [lvl, w]) (mkApp motives[j]! ctorApp)
+                  (belowOf j ctorApp) (mkApp2 fs[j]! ctorApp row) row)
+            let goName := n ++ `brecOn ++ `go
+            addBRecOnPart goName lps ps.size (isElim := false)
+              (← mkForallFVars args (pair k t))
+              (← mkLambdaFVars args (mkApp goVal t))
+            -- 3. the answer alone, which is what the equation compiler applies
+            let brecName := n ++ `brecOn
+            let goApp (x : Expr) : Expr := mkAppN (mkConst goName ls) (ps ++ motives ++ #[x] ++ fs)
+            addBRecOnPart brecName lps ps.size (isElim := true)
+              (← mkForallFVars args (mkApp motive t))
+              (← mkLambdaFVars args
+                (mkApp3 (mkConst ``PProd.fst [lvl, w]) (mkApp motive t) (belowOf k t) (goApp t)))
+            -- 4. and that the answer is the step applied to the row, which holds by
+            -- `rfl` at every constructor and is what the equations are unfolded with
+            let brecApp (x : Expr) : Expr :=
+              mkAppN (mkConst brecName ls) (ps ++ motives ++ #[x] ++ fs)
+            let eqOf (x : Expr) : Expr :=
+              mkApp3 (mkConst ``Eq [lvl]) (mkApp motive x) (brecApp x) (mkApp2 fs[k]! x
+                (mkApp3 (mkConst ``PProd.snd [lvl, w]) (mkApp motive x) (belowOf k x) (goApp x)))
+            let eqVal ← build casesN .zero
+              (fun _ dom => withLocalDeclD `x dom fun x => mkLambdaFVars #[x] (eqOf x))
+              (fun _ f _ ys => mkAppN f ys)
+              (fun _ ctorApp _ _ => do
+                return mkApp2 (mkConst ``Eq.refl [lvl]) (mkApp motive ctorApp) (brecApp ctorApp))
+            addBRecOnEq (brecName ++ `eq) lps ps.size
+              (← mkForallFVars args (eqOf t))
+              (← mkLambdaFVars args (mkApp eqVal t))
 
 /-- `addBRecOn` for a data member's wrapper. -/
 def emitBRecOn (p : Plan) (preRecUnivs : Nat) (b : Block) (i : Nat) : MetaM Unit := do
@@ -7144,7 +7193,7 @@ def emitBRecOn (p : Plan) (preRecUnivs : Nat) (b : Block) (i : Nat) : MetaM Unit
   let recD := m.name ++ `recD
   let casesD := m.name ++ `casesD
   unless (← getEnv).contains recD && (← getEnv).contains casesD do return
-  addBRecOn b.numParams b.us m.level (subName m.name) recD casesD
+  addBRecOn b.numParams b.us m.level #[{ name := m.name, sub := subName m.name, recN := recD, casesN := casesD }]
 
 /-- What of the block being elaborated is to be declared after it, as a command of its own (see
 `Mumi.Displayed.joinOverLate`): the command, and its members' places in the block as written. -/

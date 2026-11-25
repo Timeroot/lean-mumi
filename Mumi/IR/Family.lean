@@ -1512,17 +1512,27 @@ private def emitInv (b : Block) : CommandElabM Unit := do
       app ("@" ++ wfName m ++ ".casesOn") (pArgs b ++ #[untypedLambda (gIdx ++ #["_ir_s", "_ir_a", "_"]) (withParams b (invName m) (gIdx ++ #["_ir_s", "_ir_a"]))] ++ gIdx ++ #["_ir_s", "_ir_a", "_ir_w"] ++ inverts))
 
 private def emitPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandElabM Unit := do
-  -- a carrier with no indices is a structure of its own, which a `brecOn` can be of (two of its
-  -- values are told apart by the carrier's constructors, not its own); one with indices is `value`
-  let carrierAs (i : Nat) (value fields : String) : CommandElabM Unit := do
+  -- the carriers with no indices are structures, those in one universe declared together
+  let mut groups : Array (String × Array String) := #[]
+  for i in [:b.members.size] do
+    let m := b.members[i]!
+    if m.prop || !m.pubIndices.isEmpty then continue
+    let lvl := b.graphLevel m
+    let fields := if b.wf then
+        "val : Mumi.IR.Graph.Carrier " ++ withParams b (graphName m) #[] ++
+          "\n  property : " ++ withParams b (wfName m) #["val.1", "val.2"]
+      else
+        "fst : " ++ withParams b (semName m) #[] ++ "\n  snd : " ++ withParams b (graphName m) #["fst"]
+    let d := "structure " ++ m.name.toString ++ "._sub " ++ (← paramsDecl b) ++ " : Type (" ++ lvl ++ ") where\n  " ++ fields
+    groups := match groups.findIdx? (·.1 == lvl) with
+      | some g => groups.modify g fun (l, ds) => (l, ds.push d)
+      | none => groups.push (lvl, #[d])
+  for (_, ds) in groups do emitCarrierStructures ds
+  let carrierAs (i : Nat) (value : String) : CommandElabM Unit := do
     let m := b.members[i]!
     let ty := " : Type (" ++ b.graphLevel m ++ ")"
     if m.pubIndices.isEmpty then
-      let sub := m.name.toString ++ "._sub"
-      emit ("set_option genInjectivity false in
-structure " ++ sub ++ " " ++ (← paramsDecl b) ++ ty ++ " where
-  " ++ fields)
-      emit (m.doc ++ "def " ++ m.name.toString ++ " " ++ (← carrierParamsDecl b) ++ ty ++ " := " ++ withAnonParams b sub #[])
+      emit (m.doc ++ "def " ++ m.name.toString ++ " " ++ (← carrierParamsDecl b) ++ ty ++ " := " ++ withAnonParams b (m.name.toString ++ "._sub") #[])
     else
       emit (m.doc ++ "def " ++ m.name.toString ++ " " ++ (← carrierParamsDecl b) ++ " " ++ (← pubArity b i) ++ ty ++ " := " ++ value)
   for o in order do
@@ -1534,12 +1544,8 @@ structure " ++ sub ++ " " ++ (← paramsDecl b) ++ ty ++ " where
         emit (m.doc ++ "@[reducible] def " ++ m.name.toString ++ " " ++ (← carrierParamsDecl b) ++ " " ++ (← pubArity b i) ++ " : Prop := " ++ withAnonParams b (wfName m) ppi)
       else if b.wf then
         carrierAs i ("{ _ir_a : Mumi.IR.Graph.Carrier " ++ withAnonParams b (graphName m) ppi ++ " // " ++ withAnonParams b (wfName m) (ppi ++ #["_ir_a.1", "_ir_a.2"]) ++ " }")
-          ("val : Mumi.IR.Graph.Carrier " ++ withParams b (graphName m) ppi ++ "
-  property : " ++ withParams b (wfName m) (ppi ++ #["val.1", "val.2"]))
       else
         carrierAs i ("Mumi.IR.Graph.Carrier " ++ withAnonParams b (graphName m) ppi)
-          ("fst : " ++ withParams b (semName m) ppi ++ "
-  snd : " ++ withParams b (graphName m) (ppi ++ #["fst"]))
     | .inr j =>
       let d := b.decoders[j]!
       let idx ← d.idx.mapM fieldDecl

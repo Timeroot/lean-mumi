@@ -116,10 +116,11 @@ the rest work on equations between constructors as they do for an inductive.
 
 A definition by `match` that recurses on a carrier is structural one universe up where the
 carrier has no indices: it unfolds by `rfl`, computes under `decide`, and takes no axiom
-(`MumiTests/IRStructural.lean`). In a block with a nesting that holds of recursion on a
+(`MumiTests/IRStructural.lean`). So is one over several such carriers at once, which
+are declared together. In a block with a nesting that holds of recursion on a
 carrier's own fields, with the rule at a nested field by `rfl` only where the field is
-closed. Otherwise -- at the written universe, over an indexed carrier, over two carriers
-or a carrier and a nesting at once -- Lean takes the definition by well-founded recursion.
+closed. Otherwise -- at the written universe, over an indexed carrier, or over a carrier
+and a nesting at once -- Lean takes the definition by well-founded recursion.
 
 ## Indexed carriers, and induction-induction in the same block
 

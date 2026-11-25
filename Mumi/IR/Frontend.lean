@@ -984,6 +984,14 @@ private def graphFields (b : Block) (c : Ctor) : CommandElabM String := do
     else out := out.push (par (f.name.toString ++ " : " ++ (← semText b earlier f.type)))
   return join out
 
+/-- The structures a block's carriers with no indices are, in one mutual block, whose `brecOn`s a
+definition by recursion on several of them at once can then be taken by.  Two values of one are told
+apart by the carrier's constructors, not its own. -/
+def emitCarrierStructures (ds : Array String) : CommandElabM Unit := do
+  unless ds.isEmpty do
+    emit ("set_option genInjectivity false in\n" ++
+      if ds.size == 1 then ds[0]! else "mutual\n" ++ String.intercalate "\n" ds.toList ++ "\nend")
+
 private def emitUpper (b : Block) : CommandElabM Unit := do
   let ps ← paramsDecl b
   let mut ds := #[]
@@ -995,13 +1003,10 @@ private def emitUpper (b : Block) : CommandElabM Unit := do
       cs := cs.push ("  | " ++ c.name.toString ++ " " ++ (← graphFields b c) ++ " : " ++ app (atParams b (graph m)) #[(← ctorValue b i ci)])
     ds := ds.push ("inductive " ++ graph m ++ " " ++ ps ++ " : " ++ atParams b (sem m) ++ " → Type (" ++ b.level ++ "+1) where\n" ++ String.intercalate "\n" cs.toList)
   emit ("mutual\n" ++ String.intercalate "\n" ds.toList ++ "\nend")
+  emitCarrierStructures (b.members.map fun m =>
+    ("structure " ++ m.name.toString ++ "._sub " ++ ps ++ " : Type (" ++ b.level ++ "+1) where\n  fst : " ++
+      atParams b (sem m) ++ "\n  snd : " ++ app (atParams b (graph m)) #["fst"]))
   for m in b.members do
-    -- a structure of its own, which a `brecOn` can be of; two of its values are told apart by the
-    -- carrier's constructors, not its own
-    emit ("set_option genInjectivity false in
-structure " ++ m.name.toString ++ "._sub " ++ ps ++ " : Type (" ++ b.level ++ "+1) where
-  fst : " ++ atParams b (sem m) ++ "
-  snd : " ++ app (atParams b (graph m)) #["fst"])
     emit (m.doc ++ "@[reducible] def " ++ m.name.toString ++ " " ++ ps ++ " : Type (" ++ b.level ++ "+1) := " ++ atParams b (m.name.toString ++ "._sub"))
   for j in [:b.decoders.size] do
     let d := b.decoders[j]!

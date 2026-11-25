@@ -86,26 +86,23 @@ meta def publishIRInjs (elems : Array Syntax) : CommandElabM Unit := do
         discard <| MultiuniverseInductive.attempt? `Mumi m!"no injectivity for `{c}`" <|
           addInjViaCases np mem c ctors
   liftTermElabM <| addFactsOverRec params data
-  -- structural recursion over a carrier that is a structure with no indices: by its recursor at its
-  -- own motive, every other trivial; of a block with a nesting, by the one over the copies, which is
-  -- what reduces at a constructor with a nested field
+  -- structural recursion over the carriers that are structures with no indices, declared together,
+  -- by their recursors with every other motive trivial; of a block with a nesting, by the ones over
+  -- the copies, which are what reduces at a constructor with a nested field
   for (mem, _) in data do
     let env ← getEnv
-    let sub := IndInd.subName mem
-    let some (.inductInfo ii) := env.find? sub | continue
-    if env.contains (sub ++ `brecOn) then continue
+    let some (.inductInfo ii) := env.find? (IndInd.subName mem) | continue
+    if env.contains (IndInd.subName mem ++ `brecOn) then continue
     unless (← liftTermElabM <| Meta.forallTelescope ii.type fun xs _ => pure xs.size) == params do continue
     let level ← liftTermElabM <| Meta.forallTelescope ii.type fun _ s => pure s.sortLevel!
     for (r, cs) in [(`rec, `cases), (`_nested_rec, `_nested_cases)] do
-      let some info := env.find? (mem ++ r) | continue
-      unless env.contains (mem ++ cs) do continue
-      if (← getEnv).contains (sub ++ `brecOn) then continue
+      let env ← getEnv
+      if env.contains (IndInd.subName mem ++ `brecOn) then continue
+      let mems : Array IndInd.BRecOnMember := ii.all.toArray.map fun sub =>
+        { name := sub.getPrefix, sub, recN := sub.getPrefix ++ r, casesN := sub.getPrefix ++ cs }
+      unless mems.all fun m => env.contains m.recN && env.contains m.casesN do continue
       discard <| liftTermElabM <| MultiuniverseInductive.attempt? `Mumi m!"no `brecOn` for `{mem}`" do
-        let recD := sub ++ `recD
-        MultiuniverseInductive.addSoloElim params (info.levelParams.take 1).toArray false (mem ++ r) recD
-          (forCases := false) (evenIfWeaker := true) (mark := false)
-        let recD := if (← getEnv).contains recD then recD else mem ++ r
-        IndInd.addBRecOn params ii.levelParams level sub recD (mem ++ cs)
+        IndInd.addBRecOn params ii.levelParams level mems
 
 /-- Whether a block elaborated by another route left a `Prop` member with no recursor.  A proof there
 carries a datum nothing vouches for, the erasure's well-formedness being a function of the data alone,
