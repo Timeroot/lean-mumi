@@ -16,7 +16,7 @@ namespace Upper
 set_option mumi.mahlo false
 
 namespace EqFirst
-mumi_spec (simp := [A.rec_a1, A.casesOn_a1]) (xfail := [equations])
+mumi_spec (simp := [A.rec_a1, A.casesOn_a1])
 mutual
 inductive A : Type where
   | a0 : A
@@ -45,10 +45,17 @@ def sides : A → Option (A × A)
   | .a0 => none
   | .a1 x y _ _ => some (x, y)
 example (x y h xs) : sides (.a1 x y h xs) = some (x, y) := by simp [sides]
+
+-- the recursion at each side of the equation is at that side
+def q : A → Nat
+  | .a0 => 0
+  | .a1 x y _ _ => q y + (2 * q x + 1)
+example (x y : A) (h : x = y) (xs : List A) : q (.a1 x y h xs) = q y + (2 * q x + 1) := by rw [q]
+example (x : A) : q (.a1 x x rfl [.a0]) = q x + (2 * q x + 1) := by simp [q]
 end EqFirst
 
 namespace ListFirst
-mumi_spec (simp := [A.rec_a1, A.casesOn_a1]) (xfail := [equations])
+mumi_spec (simp := [A.rec_a1, A.casesOn_a1])
 mutual
 inductive A : Type where
   | a0 : A
@@ -84,7 +91,7 @@ end Apart
 /-! A `Prop` member beside both, parameters, and two carriers with an equation at each. -/
 
 namespace Several
-mumi_spec (simp := [A.rec_a1, A.casesOn_a1, B.rec_mk, B.casesOn_mk]) (xfail := [equations])
+mumi_spec (simp := [A.rec_a1, A.casesOn_a1, B.rec_mk, B.casesOn_mk])
 mutual
 inductive A (α : Type u) : Type u where
   | a0 (i : α) : A α
@@ -97,6 +104,13 @@ def El (α : Type u) : A α → Type u
   | .a0 _ => α
   | .a1 x y h p b c hb bs h2 => El α x × El α y
 end
+
+def q {α : Type u} : A α → Nat
+  | .a0 _ => 0
+  | .a1 x y _ _ _ _ _ _ _ => q y + (2 * q x + 1)
+example {α : Type u} (x y : A α) (h p b c hb bs h2) :
+    q (.a1 x y h p b c hb bs h2) = q y + (2 * q x + 1) := by rw [q]
+example {α : Type u} (i : α) : q (.a0 i) = 0 := by simp [q]
 end Several
 
 /-! An indexed carrier. -/
@@ -133,7 +147,7 @@ end NoEquation
 /-! The right side a constructor. -/
 
 namespace AtNested
-mumi_spec (simp := [A.rec_a1, A.casesOn_a1]) (xfail := [equations])
+mumi_spec (simp := [A.rec_a1, A.casesOn_a1])
 mutual
 inductive A : Type where
   | a0 : A
@@ -196,6 +210,13 @@ def sides : A → Option (A × A)
   | .a0 => none
   | .a1 x y _ _ => some (x, y)
 example (x y h xs) : sides (.a1 x y h xs) = some (x, y) := by simp [sides]
+
+-- the recursion at each side of the equation is at that side
+def q : A → Nat
+  | .a0 => 0
+  | .a1 x y _ _ => q y + (2 * q x + 1)
+example (x y : A) (h : x = y) (xs : List A) : q (.a1 x y h xs) = q y + (2 * q x + 1) := by rw [q]
+example (x : A) : q (.a1 x x rfl [.a0]) = q x + (2 * q x + 1) := by simp [q]
 end EqFirst
 
 namespace ListFirst
@@ -235,7 +256,7 @@ end Apart
 /-! A `Prop` member beside both, parameters, and two carriers with an equation at each. -/
 
 namespace Several
-mumi_spec (simp := [A.rec_a1, A.casesOn_a1, B.rec_mk, B.casesOn_mk]) (xfail := [equations])
+mumi_spec (simp := [A.rec_a1, A.casesOn_a1, B.rec_mk, B.casesOn_mk])
 mutual
 inductive A (α : Type u) : Type u where
   | a0 (i : α) : A α
@@ -248,6 +269,13 @@ def El (α : Type u) : A α → Type u
   | .a0 _ => α
   | .a1 x y h p b c hb bs h2 => El α x × El α y
 end
+
+def q {α : Type u} : A α → Nat
+  | .a0 _ => 0
+  | .a1 x y _ _ _ _ _ _ _ => q y + (2 * q x + 1)
+example {α : Type u} (x y : A α) (h p b c hb bs h2) :
+    q (.a1 x y h p b c hb bs h2) = q y + (2 * q x + 1) := by rw [q]
+example {α : Type u} (i : α) : q (.a0 i) = 0 := by simp [q]
 end Several
 
 /-! An indexed carrier. -/

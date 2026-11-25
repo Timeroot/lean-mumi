@@ -2351,6 +2351,44 @@ private def splitEqns (declName : Name) (info : DefinitionVal) : MetaM (Option (
     names := names.push name
   return some names
 
+/-- `e` with `(X.c …).view` as the view's constructor, and the proof that it is that. -/
+private def atViewRule (e major : Expr) : MetaM (Expr × Expr) := do
+  let refl : MetaM (Expr × Expr) := return (e, ← mkEqRefl e)
+  let .const (.str mem c) us := major.getAppFn | return ← refl
+  let rule := Name.mkStr mem s!"view_{c}"
+  unless (← getEnv).contains rule do return ← refl
+  let h := mkAppN (mkConst rule us) major.getAppArgs
+  let some (_, at_, viewed) := (← inferType h).eq? | return ← refl
+  let over ← withLocalDeclD `v (← inferType at_) fun v =>
+    mkLambdaFVars #[v] (e.replace fun x => if x == at_ then some v else none)
+  if !over.bindingBody!.hasLooseBVars then return ← refl
+  return ((mkApp over viewed).headBeta, ← mkCongrArg over h)
+
+/-- An equation of `declName`, by its unfolding and the view's rule at each constructor it is at.
+Lean's proof is by `simp` with the fields, which where two are `x = y` and `y = x` has no end. -/
+private def eqnByRules (declName : Name) (levelParams : List Name) (type : Expr) : MetaM Expr := do
+  let value ← forallTelescope type fun xs eq => do
+    -- a pattern's annotations, which the view's rule does not have
+    let some (ty, l, r) := (← Core.transform eq (post := fun e => return .done e.consumeMData)).eq?
+      | throwError "not an equation{indentExpr eq}"
+    let some unfold ← getUnfoldEqnFor? declName (nonRec := true) | throwError "no unfolding"
+    let h := mkAppN (mkConst unfold l.getAppFn.constLevels!) l.getAppArgs
+    let some (_, _, body) := (← inferType h).eq? | throwError "no unfolding"
+    let u ← getLevel ty
+    let mut here := body
+    let mut proof := h
+    for a in l.getAppArgs do
+      let (next, p) ← atViewRule here a
+      if next == here then continue
+      proof := mkAppN (mkConst ``Eq.trans [u]) #[ty, l, here, next, proof, p]
+      here := next
+    -- the `match` at the view's constructors is for the kernel
+    let refl := mkApp2 (mkConst ``Eq.refl [u]) ty r
+    mkLambdaFVars xs (mkAppN (mkConst ``Eq.trans [u]) #[ty, l, here, r, proof, refl])
+  withoutModifyingEnv do
+    addDeclNow (.thmDecl { name := ← mkFreshUserName `_mumi_eqn, levelParams, type, value })
+  return value
+
 /-- The equations of `declName`, where there is something of ours to settle in them. -/
 private def mumiEqns (declName : Name) : MetaM (Option (Array Name)) := do
   let env ← getEnv
@@ -2385,7 +2423,18 @@ private def mumiEqns (declName : Name) : MetaM (Option (Array Name)) := do
     let mut any := false
     for h : i in *...types.size do
       let name := mkEqLikeNameFor (← getEnv) declName s!"{eqnThmSuffixBasePrefix}{i + 1}"
-      let cond ← instantiateMVars (← Lean.Elab.Eqns.mkEqnProof declName types[i])
+      let saved ← saveState
+      -- running out of depth is how `simp` at such fields fails, and is no ordinary exception
+      let (cond, ours) ← tryCatchRuntimeEx
+        (do return (← instantiateMVars (← Lean.Elab.Eqns.mkEqnProof declName types[i]), false))
+        fun ex => do
+          saved.restore
+          try return (← eqnByRules declName info.levelParams types[i], true)
+          catch ex' =>
+            trace[Mumi] "nor by the view's rules: {ex'.toMessageData}"
+            throw ex
+      -- one Lean cannot prove is not left to it
+      any := any || ours
       -- Lean's own leftovers first, as it would have removed them
       let (t, v) ← Lean.Elab.Eqns.removeUnusedEqnHypotheses types[i] cond
       match ← tidyEqn t v with
@@ -2403,10 +2452,52 @@ private def mumiEqns (declName : Name) : MetaM (Option (Array Name)) := do
     trace[Mumi] "the equations of `{declName}` are left to Lean: {ex.toMessageData}"
     return none
 
+/-- The unfolding at a constructor, where the view there is no `rfl`: `brecOn` is its step by its
+own theorem, the view is at the constructor by its rule on both sides, and then it is `rfl`.
+Lean's proof has `simp` at the fields, which where one is an equation of the block, `h : x = y`,
+takes the recursion at `x` for that at `y`. -/
+private def unfoldAtCtor (declName : Name) (recArgPos : Nat) (l r : Expr) : MetaM Expr := do
+  let some major := l.getAppArgs[recArgPos]? | throwError "no major in{indentExpr l}"
+  let .const _ us := l.getAppFn | throwError "{l} is not at `{declName}`"
+  let l' := ((← getConstInfo declName).instantiateValueLevelParams! us).beta l.getAppArgs
+  let isBRecOn (e : Expr) : MetaM Bool := do
+    let .const n@(.str _ "brecOn") _ := e.getAppFn | return false
+    unless (← getEnv).contains (n.str "eq") do return false
+    return e.getAppNumArgs == (← forallTelescope (← inferType e.getAppFn) fun xs _ => pure xs.size)
+  let found ← IO.mkRef (none : Option Expr)
+  l'.forEach' fun e => do
+    if (← found.get).isSome then return false
+    if ← isBRecOn e then found.set (some e)
+    return true
+  let some brecOnApp ← found.get | throwError "no `brecOn` in{indentExpr l'}"
+  let context ← withLocalDeclD `x (← inferType brecOnApp) fun x =>
+    mkLambdaFVars #[x] (l'.replace fun e => if e == brecOnApp then some x else none)
+  let thm := mkAppN (mkConst (brecOnApp.getAppFn.constName!.str "eq") brecOnApp.getAppFn.constLevels!)
+    brecOnApp.getAppArgs
+  let some (_, _, step) := (← inferType thm).eq? | throwError "no equation of `brecOn`"
+  let stepped := (mkApp context step).headBeta
+  let h₁ ← mkCongrArg context thm
+  -- the step's `match`, out of the auxiliary definition it is in
+  let opened := (← withReducible <| unfoldDefinition? stepped).getD stepped
+  let (_, h₂) ← atViewRule opened major
+  let (_, h₃) ← atViewRule r major
+  -- what is left to agree is for the kernel
+  let ty ← inferType l
+  let u ← getLevel ty
+  let side (h : Expr) : MetaM (Expr × Expr) := do
+    let some (_, x, y) := (← inferType h).eq? | throwError "not an equation"
+    return (x, y)
+  let (_, m₂) ← side h₂
+  let (_, m₃) ← side h₃
+  let back := mkApp4 (mkConst ``Eq.symm [u]) ty r m₃ h₃
+  let mid := mkApp2 (mkConst ``Eq.refl [u]) ty m₃
+  let trans (a b c p q : Expr) := mkAppN (mkConst ``Eq.trans [u]) #[ty, a, b, c, p, q]
+  return trans l opened r h₁ (trans opened m₂ r h₂ (trans m₂ m₃ r mid back))
+
 /-- `f x … = …`, the unfolding of a definition structural on a member, by the member's case split
-and `rfl` at each constructor.  Lean's proof has Meta reduce the recursor of the encoding, which
-where a case recurses at two fields may not end; the kernel does it at once.  Where a case is no
-`rfl`, as under a pattern in a pattern, the unfolding is Lean's to prove. -/
+and `rfl` at each constructor, or the view's rule (`unfoldAtCtor`).  Lean's proof has Meta reduce
+the recursor of the encoding, which where a case recurses at two fields may not end; the kernel
+does it at once.  Where a case is neither, the unfolding is Lean's to prove. -/
 private def mumiUnfold (declName : Name) : MetaM (Option Name) := do
   let env ← getEnv
   let some info := Lean.Elab.Structural.eqnInfoExt.find? env declName | return none
@@ -2418,7 +2509,7 @@ private def mumiUnfold (declName : Name) : MetaM (Option Name) := do
   let some casesOn := env.find? (mem ++ `casesOn) | return none
   let name := mkEqLikeNameFor env declName unfoldThmSuffix
   if env.contains name then return some name
-  try
+  let attempt (byRule : Bool) : MetaM Unit := do
     let us := info.levelParams.map mkLevelParam
     let target ← lambdaTelescope info.value fun xs body => do
       mkForallFVars xs (← mkEq (mkAppN (mkConst declName us) xs) body)
@@ -2450,8 +2541,8 @@ private def mumiUnfold (declName : Name) : MetaM (Option Name) := do
         let v ← forallTelescope (← instantiateMVars (← inferType ms[j]!)) fun ys concl => do
           let concl ← instantiateMVars concl
           forallTelescope concl.headBeta fun zs e => do
-            let some (_, l, _) := e.eq? | throwError "not an equation"
-            mkLambdaFVars (ys ++ zs) (← mkEqRefl l)
+            let some (_, l, r) := e.eq? | throwError "not an equation"
+            mkLambdaFVars (ys ++ zs) (← if byRule then unfoldAtCtor declName info.recArgPos l r else mkEqRefl l)
         ms[j]!.mvarId!.assign v
       let proof ← instantiateMVars (mkAppN (mkAppN f ms) dep)
       let proof ← instantiateMVars proof
@@ -2462,10 +2553,15 @@ private def mumiUnfold (declName : Name) : MetaM (Option Name) := do
     -- asked of the kernel before it is the answer: a case that is no `rfl` is found out here
     withoutModifyingEnv <| addDeclNow decl
     realizeConst info.declNames[0]! name (addDecl decl)
-    return some name
-  catch ex =>
-    trace[Mumi] "the unfolding of `{declName}` is left to Lean: {ex.toMessageData}"
-    return none
+  let saved ← getEnv
+  for byRule in [false, true] do
+    try
+      attempt byRule
+      return some name
+    catch ex =>
+      setEnv saved
+      trace[Mumi] "the unfolding of `{declName}`, {if byRule then "by the view's rules" else "by `rfl`"}, does not go through: {ex.toMessageData}"
+  return none
 
 initialize registerGetUnfoldEqnFn mumiUnfold
 
