@@ -217,8 +217,10 @@ Its restrictions, beyond the general ones below:
   through decoders.  The exception is an equation, `(h : x = t)` for a field `x`
   of carrier type and any index term `t`: it is a nesting of the block in `Eq`, whose
   motive the recursor displays (`motive_2 : (x : A) → motive_1 x → (a : A) → motive_1 a →
-  x = a → Prop`); not yet beside another nested occurrence, or where the carriers split
-  into several components.  One universe up the recursor takes `Quot.sound`, for `funext`,
+  x = a → Prop`).  Other nested occurrences may stand beside it
+  (`MumiTests/IREqualityNested.lean`), but not yet one at a constructor's local (`List (Ty c)`),
+  one that indexes a member, or one `t` is built out of; nor carriers that split into several
+  components.  One universe up the recursor takes `Quot.sound`, for `funext`,
   where the carrier has a higher-order field (`MumiTests/IREquality.lean`).
 - An index argument of carrier type is a field, a field applied to its own
   binders, or a constructor application (written `Ctx.ext Γ A` or `.ext Γ A`).

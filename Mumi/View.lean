@@ -1057,6 +1057,8 @@ private partial def addNestedMeasure (first : Name) (numParams : Nat) (k : Nat) 
 /-- `first.rec_k …` at `z`, for the nested target whose major `z` can be. -/
 private partial def nestedTaking? (first : Name) (front : Array Expr) (z : Expr) :
     MetaM (Option (Nat × Expr)) := do
+  -- a proof is measured as it is
+  if ← isProof z then return none
   let us := (← getConstInfo first).levelParams.map mkLevelParam
   let lvl := Level.succ .zero :: us
   let mut k := 1

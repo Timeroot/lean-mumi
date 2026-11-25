@@ -1509,7 +1509,10 @@ def statementsOverNesting (np : Nat) (targets : Array Target) (base : Name) : Me
     -- the statements
     let members := targets.mapIdx fun k t =>
       ({ name := aliases[k]!.1, prop := t.prop, ctors := aliases[k]!.2
-         minorNames := t.ctors.map fun c => Name.mkSimple c.getString! } : Member)
+         -- one held back at a copy goes by the writer's name
+         minorNames := t.ctors.map fun c =>
+           let s := c.getString!
+           Name.mkSimple (if s.startsWith "_nested_" then (s.drop "_nested_".length).toString else s) } : Member)
     let inp : Input := { numParams := np, members, internal := "" }
     let spelled ← withSpec inp fun c => do
       let mut out := #[]

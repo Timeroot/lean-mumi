@@ -684,7 +684,12 @@ def addCaseRulesOverCopies (numParams : Nat) (mem : Name) (ctors : Array Name)
           | _ => none
     | none => #[]
   let mut copies : Array Name := #[]
-  let mut todo : Array Name := ctors.flatMap copiesIn
+  -- a constructor restated over an equation is the one held back with it
+  let heldBack (c : Name) : Array Name :=
+    ((env.find? c).bind (·.value? (allowOpaque := true))).elim #[] fun v =>
+      v.getUsedConstants.filter fun h => h.getPrefix == c.getPrefix &&
+        h.isStr && h.getString! == "_nested_" ++ c.getString!
+  let mut todo : Array Name := (ctors ++ ctors.flatMap heldBack).flatMap copiesIn
   while !todo.isEmpty do
     let c := todo.back!
     todo := todo.pop
@@ -1071,6 +1076,10 @@ partial def restateOverOriginals (held : Array (Name × Name)) (blockLps : List 
     match ty with
     | .forallE n d b bi =>
       let d := d.headBeta
+      -- a minor premise for a held constructor goes by the writer's name
+      let n := match held.find? fun (h, _) => n == Name.mkSimple h.getString! with
+        | some (_, pub) => Name.mkSimple pub.getString!
+        | none => n
       -- a motive over a copy: over the original, and the old one is it at `toOrig`
       let motiveOverCopy? ← forallTelescope d fun zs s => do
         unless s.isSort do return none
@@ -1116,7 +1125,10 @@ partial def restateOverOriginals (held : Array (Name × Name)) (blockLps : List 
         let args := e.getAppArgs
         let mut k := 0
         while k < args.size && k < images.size && args[k]! == images[k]! do k := k + 1
-        some (mkAppN (mkConst pub (ci.levelParams.map Level.param)) (news.extract 0 k ++ args.extract k args.size))
+        some (mkAppN (mkConst pub (ci.levelParams.map Level.param)) (news.extract 0 k ++
+          (args.extract k args.size).map fun a => match a.getAppFn with
+            | .const (.str _ "ofOrig") _ => a.appArg!
+            | _ => a))
       let body ← overOriginals held (← Core.betaReduce body)
       let value := mkAppN (mkConst src lvls) images
       return (← mkForallFVars news body, ← mkLambdaFVars news value)

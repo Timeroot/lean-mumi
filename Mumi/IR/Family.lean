@@ -3940,14 +3940,15 @@ structure Equations where
 /-- The equations of the block being elaborated, until its recursor is published. -/
 initialize equations : IO.Ref (Option Equations) ← IO.mkRef none
 
+/-- What the eliminators of a nested block are published under, with equations still to be read in
+their copies' place: a prefix of their names, and the recursions that have it, the data's first. -/
+initialize overEquations : IO.Ref (Array Name) ← IO.mkRef #[]
+
+def overPrefix : String := "_eq_over_"
+
 open Lean.Meta in
-/-- The block `inp` published over the equations `eqs`, the copies of `Eq` being members of it. -/
-private def publishOverEquations (eqs : Equations) (ns : Name) (inp : Mumi.Displayed.Input)
-    (eqns : Array (Name × Name)) : TermElabM Unit := do
-  let hide (n : Name) : Name := n.getPrefix ++ Name.mkSimple ("_nested_" ++ n.getString!)
-  let np := inp.numParams
-  let isCopy (n : Name) : Bool := eqs.copies.any fun (e, _) => ns ++ e == n
-  -- `E x y` and `x = y`
+/-- `E x y` and `x = y`, for each copy of `Eq`; the copies' case splits are `E.<elim>casesOn`. -/
+private def bridgeEquations (eqs : Equations) (ns : Name) (np : Nat) (elim : String) : TermElabM Unit := do
   for (e, _) in eqs.copies do
     let e := ns ++ e
     let info ← getConstInfo e
@@ -3963,7 +3964,7 @@ private def publishOverEquations (eqs : Equations) (ns : Name) (inp : Mumi.Displ
         let mot ← mkLambdaFVars #[a] ex
         mkLambdaFVars (xs.push h) (← mkEqNDRec mot refl h)
       let toV ← withLocalDeclD `h ex fun h => do
-        let ci ← getConstInfo (e ++ `_ir_elim_casesOn)
+        let ci ← getConstInfo (e ++ Name.mkSimple (elim ++ "casesOn"))
         let lvls := ci.levelParams.map fun l => if info.levelParams.contains l then mkLevelParam l else .zero
         let cases := mkAppN (Lean.mkConst ci.name lvls) (xs.extract 0 np)
         let .forallE _ mty _ _ ← whnf (← inferType cases) | throwError "`{ci.name}` has no motive"
@@ -3986,6 +3987,14 @@ private def publishOverEquations (eqs : Equations) (ns : Name) (inp : Mumi.Displ
       return (← mkForallFVars xs (← mkArrow eq ex), ofV, ← mkForallFVars xs (← mkArrow ex eq), toV)
     for (s, type, value) in [(`ofOrig, ofT, ofV), (`toOrig, toT, toV)] do
       Lean.addDecl (.thmDecl { name := e ++ s, levelParams := info.levelParams, type, value })
+open Lean.Meta in
+/-- The block `inp` published over the equations `eqs`, the copies of `Eq` being members of it. -/
+private def publishOverEquations (eqs : Equations) (ns : Name) (inp : Mumi.Displayed.Input)
+    (eqns : Array (Name × Name)) : TermElabM Unit := do
+  let hide (n : Name) : Name := n.getPrefix ++ Name.mkSimple ("_nested_" ++ n.getString!)
+  let np := inp.numParams
+  let isCopy (n : Name) : Bool := eqs.copies.any fun (e, _) => ns ++ e == n
+  bridgeEquations eqs ns np inp.internal
   -- the constructors, each taking the equation
   let held := eqs.ctors.map fun (m, c) => (hide (ns ++ m ++ c), ns ++ m ++ c)
   for (h, pub) in held do Mumi.restateCtor h pub
@@ -4097,6 +4106,12 @@ private def elaborateLower (b : Block) (order : Array (Sum Nat Nat)) : CommandEl
   emitEquations b
   emitSolo b
   if b.internal then publishJoint b
+  else if b.elimPrefix == "_nested_" && unnamedDatum b then
+    let saved ← get
+    try emitLowerAllRec b
+    catch e =>
+      set saved
+      trace[Mumi] "no induction over everything: {e.toMessageData}"
 
 /-- Whether `s` has an implicit binder anywhere. -/
 private partial def hasImplicit (s : Syntax) : Bool :=
@@ -5061,6 +5076,24 @@ private partial def publishHeldProps (b : Block) (dn : Denested) (ns : Name) (fi
             (hints := some .abbrev)
           setReducibleAttribute (ns ++ d ++ c.name)
 
+/-- The copies, each after those its constructors have fields of: of two that do not need one
+another, the one found later first. -/
+private def copyOrder (b : Block) (dn : Denested) : Array Nat := Id.run do
+  let copyOf (k : Nat) : Option Nat := dn.nestings.findIdx? (·.copy == b.members[k]!.name)
+  let needs (i : Nat) : Array Nat :=
+    (b.members.find? (·.name == dn.nestings[i]!.copy)).elim #[] fun m =>
+      m.ctors.flatMap fun c => c.fields.filterMap fun f => f.target.bind fun (j, _) => copyOf j
+  let rec visit (fuel : Nat) (out : Array Nat) (i : Nat) : Array Nat :=
+    match fuel with
+    | 0 => out
+    | fuel + 1 =>
+      if out.contains i then out else
+        let out := (needs i).foldl (init := out) fun out j => if j == i then out else visit fuel out j
+        if out.contains i then out else out.push i
+  let mut out := #[]
+  for i in (Array.range dn.nestings.size).reverse do out := visit (dn.nestings.size + 1) out i
+  return out
+
 open Lean.Meta in
 /-- The public eliminators of a denested block with a `Prop` member.  Over the copies the block is
 as any other, and `Mumi.Displayed` builds its one recursion.  What is published is that at motives
@@ -5069,6 +5102,11 @@ kernel's recursion over the original, and a rule at a constructor with a field a
 round trip.  Where it cannot be built, the two recursions stand under the public names. -/
 private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : CommandElabM Unit := do
   let first := ns ++ b.members[0]!.name
+  -- with equations, the eliminators go under names of their own, to be read over `=`
+  let eqs := (← equations.get).getD default
+  let over := !eqs.copies.isEmpty
+  let named (s : String) : Name := Name.mkSimple (if over then overPrefix ++ s else s)
+  let isEq (m : Member) : Bool := eqs.copies.any (·.1 == m.name)
   let copyOfMember (m : Member) := dn.nestings.findIdx? (·.copy == m.name)
   let written := b.members.filter (copyOfMember · |>.isNone)
   let writtenIdx := (Array.range b.members.size).filter fun k => (copyOfMember b.members[k]!).isNone
@@ -5110,19 +5148,20 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
       let n := ns ++ m.name
       -- stated at the originals, a case split is cut out of the recursion
       if (heldOf m).isSome then continue
-      if (← fieldAtCopy m) && (← Lean.getEnv).contains (n ++ `rec) then continue
+      if isEq m then continue
+      if (← fieldAtCopy m) && (← Lean.getEnv).contains (n ++ named "rec") then continue
       let env ← Lean.getEnv
       -- the one into `Prop`, where the encoding's own eliminates into any sort
       let small := n ++ Name.mkSimple "_nested__prop_casesOn"
       let cases := if env.contains small then small else n ++ `_nested_casesOn
       -- which keeps a name of its own, as `publishJoint` has it
       if env.contains small then
-        Mumi.restate (n ++ `_nested_rec) (n ++ `induct)
-        Lean.Elab.MultiuniverseInductive.markElabAsElim (n ++ `induct) (induction := true)
-        Mumi.restate (n ++ `_nested_casesOn) (n ++ `casesD)
-        Lean.Elab.MultiuniverseInductive.markElabAsElim (n ++ `casesD) (induction := false)
+        Mumi.restate (n ++ `_nested_rec) (n ++ named "induct")
+        Lean.Elab.MultiuniverseInductive.markElabAsElim (n ++ named "induct") (induction := true)
+        Mumi.restate (n ++ `_nested_casesOn) (n ++ named "casesD")
+        Lean.Elab.MultiuniverseInductive.markElabAsElim (n ++ named "casesD") (induction := false)
         for c in m.ctors do
-          Mumi.restate (n ++ Name.mkSimple s!"_nested_rec_{c.name}") (n ++ Name.mkSimple s!"induct_{c.name}")
+          Mumi.restate (n ++ Name.mkSimple s!"_nested_rec_{c.name}") (n ++ named s!"induct_{c.name}")
       Mumi.addMajorFirst b.params.size n cases (n ++ `_nested_casesOn_major)
       let info ← Lean.getConstInfo (n ++ `_nested_casesOn_major)
       let ctorNames := m.ctors.map (·.name.toString)
@@ -5137,10 +5176,10 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
               | none => x
           .forallE x' (rename d 0) (rename e (i + 1)) bi
         | e, _ => e
-      Lean.addDecl (.thmDecl { name := n ++ `casesOn, levelParams := info.levelParams
+      Lean.addDecl (.thmDecl { name := n ++ named "casesOn", levelParams := info.levelParams
                                type := rename info.type 0
                                value := Lean.mkConst info.name (info.levelParams.map Lean.mkLevelParam) })
-      Lean.Elab.MultiuniverseInductive.markElabAsElim (n ++ `casesOn) (induction := false)
+      Lean.Elab.MultiuniverseInductive.markElabAsElim (n ++ named "casesOn") (induction := false)
   liftTermElabM do
     let np := b.params.size
     let env0 ← Lean.getEnv
@@ -5154,8 +5193,6 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
           source := if m.prop && envNow.contains small then small else ns ++ m.name ++ `_nested_rec
           out := ns ++ m.name ++ `_nested_joint
           minorNames := m.ctors.map fun c => Name.mkSimple (publicCtor m c).getString! }
-      unless ← Mumi.Displayed.buildJoint { numParams := np, members := raw, internal := "_nested_" } do
-        throwError "no recursion over the copies"
       -- its statements over the originals
       let copies ← dn.nestings.mapM fun nest => do
         let ofO ← Lean.getConstInfo (ns ++ nest.copy ++ `ofOrig)
@@ -5170,7 +5207,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
         let n := publicName m
         let info ← Lean.getConstInfo n
         return ({ app := Lean.mkConst n (info.levelParams.map Lean.mkLevelParam), prop := m.prop
-                  ctors := m.ctors.map (publicCtor m), out := n ++ `rec } : Mumi.Displayed.Target)
+                  ctors := m.ctors.map (publicCtor m), out := n ++ named "rec" } : Mumi.Displayed.Target)
       let targetsC ← (Array.range copies.size).mapM fun i => do
         let app := copies[i]!
         let Lean.Expr.const ind _ ← lambdaTelescope app fun _ body => pure body.getAppFn
@@ -5179,7 +5216,6 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
         return ({ app, prop := false, ctors := ii.ctors.toArray
                   out := first ++ Name.mkSimple s!"rec_{i + 1}" } : Mumi.Displayed.Target)
       let targets := targetsM ++ targetsC
-      let statements ← Mumi.Displayed.statementsOverNesting np targets first
       let rawOf (t : Nat) : Nat :=
         if t < written.size then writtenIdx[t]!
         else (b.members.findIdx? (·.name == dn.nestings[t - written.size]!.copy)).getD 0
@@ -5193,6 +5229,50 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
         app == ty || (!app.isLambda && ty.getAppFn == app.getAppFn
           && ty.getAppNumArgs > app.getAppNumArgs
           && ty.getAppArgs.extract 0 app.getAppNumArgs == app.getAppArgs)
+      -- the order of the motives: the copies of `Eq` among the nestings, each after the last a
+      -- constructor's field is of before one is of it, as Lean comes to them
+      let perm : Array Nat ← if !over then pure (Array.range targets.size) else do
+        let members := (Array.range written.size).filter (!isEq written[·]!)
+        let eqTs := (Array.range written.size).filter (isEq written[·]!)
+        let mut placed : Array (Nat × Nat) := #[]
+        let mut seen := 0
+        for t in members do
+          for c in targets[t]!.ctors do
+            let ty ← instantiateForall (← Lean.getConstInfo c).type #[]
+            (placed, seen) ← forallTelescope ty fun fs _ => do
+              let ps := fs.extract 0 np
+              let mut placed := placed
+              let mut seen := seen
+              for f in fs.extract np fs.size do
+                let fty ← forallTelescope (← inferType f) fun _ body => Lean.instantiateMVars body
+                for e in eqTs do
+                  if fty.getAppFn.isConstOf targets[e]!.app.constName! && !placed.any (·.1 == e) then
+                    placed := placed.push (e, seen)
+                for i in [:copies.size] do
+                  let app := copies[i]!.beta ps
+                  let (_, _, app) ← lambdaMetaTelescope app
+                  if app.getAppFn == fty.getAppFn then
+                    if (← withoutModifyingState (isDefEqGuarded
+                        (Lean.mkAppN fty.getAppFn (fty.getAppArgs.extract 0 app.getAppNumArgs)) app)) then
+                      seen := max seen (i + 1)
+              return (placed, seen)
+        let mut out := members
+        for i in [:copies.size + 1] do
+          for (e, at_) in placed do if at_ == i then out := out.push e
+          if i < copies.size then out := out.push (written.size + i)
+        for e in eqTs do unless out.contains e do out := out.push e
+        pure out
+      let targets := if !over then targets else targets.mapIdx fun t tgt =>
+        if t < written.size && !isEq written[t]! then tgt else
+          let at_ := (perm.idxOf? t).getD 0 - (written.filter (!isEq ·)).size
+          { tgt with out := first ++ named s!"rec_{at_ + 1}" }
+      let raw := if !over then raw else perm.map fun t =>
+        let m := raw[rawOf t]!
+        { m with scope := (m.scope.map fun k => (perm.findIdx? (rawOf · == k)).getD k).qsort (· < ·) }
+      unless ← Mumi.Displayed.buildJoint { numParams := np, members := raw, internal := "_nested_" } do
+        throwError "no recursion over the copies"
+      let stmts ← Mumi.Displayed.statementsOverNesting np (perm.map (targets[·]!)) first
+      let statements := (Array.range targets.size).map fun t => stmts[(perm.idxOf? t).getD 0]!
       -- `c` at `pre`, then at what the type of `x` says, then at `x`
       let atX (c : Lean.Expr) (pre : Array Lean.Expr) (x : Lean.Expr) : Lean.MetaM Lean.Expr := do
         let ty ← instantiateForall (← inferType c) pre
@@ -5388,7 +5468,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
       -- the data's first: a proposition's statement displays what the nestings' compute
       let addMember (t : Nat) : Lean.Elab.TermElabM Unit := do
         let m := written[t]!
-        let name := publicName m ++ `rec
+        let name := targets[t]!.out
         let value ← forallBoundedTelescope statements[t]! (np + nMotives + nMinors) fun front concl => do
           let (rawMots, rawMins) ← rawAt front
           forallTelescope concl fun majors _ => do
@@ -5421,7 +5501,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
         let recI ← Lean.getConstInfoRec (Lean.mkRecName ind)
         let recVs := if recI.levelParams.length == ii.levelParams.length then vs else lvl :: vs
         return (ind, recVs, app.getAppArgs, ii, recI)
-      for i in (List.range dn.nestings.size).reverse do
+      for i in copyOrder b dn do
         let t := written.size + i
         let stmt := statements[t]!
         let name := targets[t]!.out
@@ -5493,7 +5573,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
           let copy := copyName (q - written.size)
           return some (← atX (Lean.mkConst (copy ++ `_nested_joint) us)
             (ps ++ rawMots ++ rawMins) (← ofO copy ps f))
-      for i in (List.range dn.nestings.size).reverse do
+      for i in copyOrder b dn do
         let t := written.size + i
         let copy := copyName i
         let (stmtTy, value) ← forallBoundedTelescope statements[t]! (np + nMotives + nMinors) fun front concl => do
@@ -5609,7 +5689,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
             let along := Lean.mkAppN (Lean.mkConst `Mumi.motive_along [← getLevel α, ← getLevel vTy])
               #[α, β, R, mot, aArgs[0]!, a, e, aArgs[1]!, bArgs[1]!, H, aArgs[2]!, major, proof]
             mkLambdaFVars (front ++ majors) along
-        Lean.addDecl (.thmDecl { name := publicName m ++ `rec, levelParams := lps, type := statements[t]!, value })
+        Lean.addDecl (.thmDecl { name := targets[t]!.out, levelParams := lps, type := statements[t]!, value })
       -- the rule at a constructor with a field at a copy
       for t in [:written.size] do
         let m := written[t]!
@@ -5631,7 +5711,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
               unless hasCopy do return (Lean.Expr.const ``True [], none)
               let idx := res.getAppArgs.extract np res.getAppNumArgs
               let self := Lean.mkAppN (← cst pub) (ps ++ fs)
-              let lhs := Lean.mkAppN (Lean.mkConst (publicName m ++ `rec) us) (front ++ idx.push self)
+              let lhs := Lean.mkAppN (Lean.mkConst targets[t]!.out us) (front ++ idx.push self)
               let mut vals1 := #[]
               let mut hyps1 := #[]
               let mut hyps2 := #[]
@@ -5765,7 +5845,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
               return (← mkForallFVars (front ++ fs) ty, some (← mkLambdaFVars (front ++ fs) body))
           let some value := value? | continue
           let short := pub.getString!
-          let name := ns ++ m.name ++ Name.mkSimple s!"rec_{short}"
+          let name := ns ++ m.name ++ named s!"rec_{short}"
           Lean.addDecl (.thmDecl { name, levelParams := lps, type := rule, value })
       for t in targets do
         Lean.Elab.MultiuniverseInductive.markElabAsElim t.out
@@ -5773,6 +5853,9 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
       publishCases fun k =>
         let t := (writtenIdx.idxOf? k).getD 0
         Name.mkSimple s!"motive_{(order.idxOf? t).getD 0 + 1}"
+      if over then
+        overEquations.set <| (targets.filter (!·.prop) ++ targets.filter (·.prop)).map (·.out)
+        return
       for k in props do
         let n := publicName b.members[k]!
         Mumi.addMajorFirst np n (n ++ `rec) (n ++ `recOn)
@@ -5791,8 +5874,62 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
     catch e =>
       Lean.setEnv env0
       trace[Mumi] "no recursion over the data and the proofs at once: {e.toMessageData}"
+      if over then throwError "IR prototype could not build the recursor over the equations between carriers"
       fallback
       publishCases fun _ => `motive
+
+open Lean.Meta in
+/-- A nested block's eliminators, published under `overPrefix`, as they are over the equations. -/
+private def publishEquationsOverNesting (b : Block) (dn : Denested) (ns : Name) (eqs : Equations) : TermElabM Unit := do
+  let np := b.params.size
+  let strip (s : String) : String := if s.startsWith "_nested_" then (s.drop "_nested_".length).toString else s
+  let isEq (m : Member) : Bool := eqs.copies.any (·.1 == m.name)
+  let written := b.members.filter fun m => !isEq m && !dn.nestings.any (·.copy == m.name)
+  bridgeEquations eqs ns np "_nested_"
+  let held := eqs.ctors.map fun (m, c) => (ns ++ m ++ hidden c, ns ++ m ++ c)
+  for (h, pub) in held do Mumi.restateCtor h pub
+  let levels ← written.foldlM (init := []) fun ls m => do
+    return (← getConstInfo (ns ++ m.name)).levelParams.foldl (fun ls l => if ls.contains l then ls else ls ++ [l]) ls
+  let bare (n : Name) : String := strip (n.getString!.drop overPrefix.length).toString
+  let mut done := #[]
+  for src in ← overEquations.get do
+    let dst := src.getPrefix ++ Name.mkSimple (bare src)
+    Mumi.restateOverOriginals held levels src dst (done := done)
+    done := done.push (src, dst)
+  overEquations.set #[]
+  for m in written do
+    let n := ns ++ m.name
+    let names := #["casesOn", "induct", "casesD"] ++ m.ctors.flatMap fun c =>
+      let short := c.name.toString
+      #["rec_" ++ short, "rec_" ++ strip short, "induct_" ++ short, "casesOn_" ++ strip short]
+    for s in names do
+      let src := n ++ Name.mkSimple (overPrefix ++ s)
+      unless (← getEnv).contains src do continue
+      let s := #["rec_", "induct_", "casesOn_"].foldl (init := s) fun s h =>
+        if s.startsWith h then h ++ strip (s.drop h.length).toString else s
+      Mumi.restateOverOriginals held levels src (n ++ Name.mkSimple s) (mark := false) (done := done)
+    for (s, ind) in [("induct", true), ("casesD", false)] do
+      if (← getEnv).contains (n ++ Name.mkSimple s) then
+        Lean.Elab.MultiuniverseInductive.markElabAsElim (n ++ Name.mkSimple s) (induction := ind)
+    if m.prop then
+      Mumi.addMajorFirst np n (n ++ `rec) (n ++ `recOn)
+      unless (← getEnv).contains (n ++ `casesOn) do
+        Lean.Elab.MultiuniverseInductive.addSoloElim np #[] true (n ++ `rec) (n ++ `casesD)
+          (forCases := true) (evenIfWeaker := true)
+        Mumi.addMajorFirst np n (n ++ `casesD) (n ++ `_casesOn_major)
+        Mumi.restate (n ++ `_casesOn_major) (n ++ `casesOn) ((← Mumi.motiveNameOf? np n).map (np, ·))
+    Lean.Elab.MultiuniverseInductive.markElabAsElim (n ++ `casesOn) (induction := false)
+  -- the decoders' equations
+  for d in b.decoders do
+    for (m, c) in eqs.ctors do
+      let dname := dn.decoders.find? (hidden ·.1 == d.name) |>.map (·.1) |>.getD d.name
+      let src := ns ++ Name.mkSimple (dname.toString ++ "_" ++ (hidden c).toString)
+      let _ := m
+      if (← getEnv).contains src then
+        let dst := ns ++ Name.mkSimple (dname.toString ++ "_" ++ c.toString)
+        Mumi.restateOverOriginals held levels src dst (mark := false)
+        let simpAttr ← ofExcept <| getAttributeImpl (← getEnv) `simp
+        simpAttr.add dst default .global
 
 /-- `s` printed on one line: a `match` in it pasted into a one-line tactic block. -/
 private def text1 (s : Syntax) : CommandElabM String := do
@@ -5863,6 +6000,20 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
   -- with a `Prop` member these are the recursion over the data, which the block's own is built
   -- out of (`publishNestedJoint`)
   let hasProp := b.members.any (·.prop)
+  -- with equations, eliminators are under names of their own, to be read over `=`
+  let eqs? ← equations.get
+  if eqs?.isSome && !dn.heldProps.isEmpty then
+    throwError "IR prototype does not yet take an equation between carriers beside a member indexed by a nested occurrence"
+  if let some eqs := eqs? then
+    for m in b.members do
+      for c in m.ctors do
+        for f in c.fields do
+          let t ← text f.type
+          unless eqs.copies.any fun (e, _) => (t.splitOn e.toString).length > 1 do continue
+          let names := dn.ctors.map (fun (_, cn) => (hidden cn).toString) ++ dn.nestings.map (·.copy.toString)
+          if names.any fun n => (t.splitOn n).length > 1 then
+            throwError "IR prototype does not yet take an equation between carriers with a side built out of a nested occurrence"
+  let casesName := if eqs?.isSome then overPrefix ++ "casesOn" else "casesOn"
   let recOf (k : Nat) : String := match copyOf k with
     | some i => first ++ (if hasProp then "._data_rec_" else ".rec_") ++ toString (i + 1)
     | none => ((heldName k).getD b.members[k]!.name).toString ++ (if hasProp then "._data_rec" else ".rec")
@@ -5883,8 +6034,8 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
   let minorArgs ← (minorArgs b scope).mapM fun a => return "@" ++ (← dc a)
   let motives ← dc (← motiveDecls b scope)
   let minors ← dc (← minorDecls b true scope)
-  -- the copies, the inner ones (found later) first
-  let order := (Array.range dn.nestings.size).reverse
+  -- the copies, each after those its constructors have fields of
+  let order := copyOrder b dn
   -- a copy-typed field of a constructor: its copy
   let copyField (f : Field) : Option Nat := f.target.bind fun (j, _) => copyOf j
   -- a copy is indexed by what its arguments name; its constructors bind that first, implicitly
@@ -5958,18 +6109,18 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
       let result ← c.pubResult.mapM fun a => do return par (← text a)
       emitEquation b name (ps ++ " " ++ (← fieldsDecl c)) (at_ (C ++ ".toOrig") (result ++ #[ctorApp b k ci (fieldNames c)]) ++ " = " ++ (← dc (ctorApp b k ci conv)))
     -- the round trips; an inner copy's are already there
-    let inner := (List.range dn.nestings.size).filter (· > i)
+    let inner := (order.extract 0 ((order.idxOf? i).getD 0)).toList
     let there := inner.map fun i' => copyName i' ++ ".toOrig_ofOrig"
     let back := inner.map fun i' => copyName i' ++ ".ofOrig_toOrig"
     emit ("theorem " ++ C ++ ".toOrig_ofOrig " ++ pubPs ++ " " ++ arity ++ " (_ir_x : " ++ orig i ++ ") : " ++
       at_ (C ++ ".toOrig") (idx ++ #[at_ (C ++ ".ofOrig") (idx ++ #["_ir_x"])]) ++ " = _ir_x := by\n  induction _ir_x <;> (conv => lhs; simp only [" ++
-      String.intercalate ", " (eqs.toList ++ [C ++ ".ofOrig"] ++ there ++ ["*"]) ++ "])")
+      String.intercalate ", " (eqs.toList ++ [free (C ++ ".ofOrig")] ++ there ++ ["*"]) ++ "])")
     let mut bs := #[]
     for ci in [:m.ctors.size] do
       let c := m.ctors[ci]!
       let own := c.fields.filter fun f => (dataTarget b f).any (·.1 == k)
       bs := bs.push (untypedLambda (fieldBinders c ++ own.map (ihVar ·.name))
-        ("(by conv => lhs; simp only [" ++ String.intercalate ", " (eqs.toList ++ [C ++ ".ofOrig"] ++ back ++ ["*"]) ++ "])"))
+        ("(by conv => lhs; simp only [" ++ String.intercalate ", " (eqs.toList ++ [free (C ++ ".ofOrig")] ++ back ++ ["*"]) ++ "])"))
     emit ("theorem " ++ C ++ ".ofOrig_toOrig " ++ pubPs ++ " " ++ arity ++ " (_ir_c : " ++ ty ++ ") : " ++
       at_ (C ++ ".ofOrig") (idx ++ #[at_ (C ++ ".toOrig") (idx ++ #["_ir_c"])]) ++ " = _ir_c := " ++
       app ("@" ++ free (elimName b m "recD")) (pa ++ #["(fun " ++ join idx ++ " _ir_c => " ++ at_ (C ++ ".ofOrig") (idx ++ #[at_ (C ++ ".toOrig") (idx ++ #["_ir_c"])]) ++ " = _ir_c)"] ++ idx ++ #["_ir_c"] ++ bs))
@@ -6534,7 +6685,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
         app "motive" (idx ++ #["_ir_self"]))) ++ " := " ++ body))
       continue
     emitDef "@[elab_as_elim, cases_eliminator] "
-      (renameMotive (motive b k) (m.name.toString ++ ".casesOn " ++ pubPs ++ " " ++ mot ++ " " ++
+      (renameMotive (motive b k) (m.name.toString ++ "." ++ casesName ++ " " ++ pubPs ++ " " ++ mot ++ " " ++
       (← pubArity b k (implicit := true)) ++ " (_ir_self : " ++ typeAt b k idx ++ ") " ++ join cminors ++ " : " ++
       app "motive" (idx ++ #["_ir_self"]) ++ " := " ++
       app ("@" ++ elimName b m "casesOn") (pa ++ #["motive"] ++ idx ++ #["_ir_self"] ++ cargs)))
@@ -6579,7 +6730,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
         app ("@" ++ free (elimName b m "rec")) (pa ++ motivesC ++ minorsC ++ xs ++ #[c] ++ pads ++ #["_ir_l0", "_ir_e0"]) ++ " = " ++
         app ("@" ++ recOf k) (pa ++ motiveArgs ++ minorArgs ++ xs ++ #["_ir_l0"])
       let byEqs := "(by repeat (first " ++ String.join (toOrigEqs.toList.map fun e => "| rw [" ++ e ++ "] ") ++ "))"
-      let otherCopies := order.filter (· > i)
+      let otherCopies := order.extract 0 ((order.idxOf? i).getD 0)
       let mut ms := #[]
       for ci in [:m.ctors.size] do
         let c := m.ctors[ci]!
@@ -6612,7 +6763,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
       let c := m.ctors[ci]!
       let own := c.fields.filter fun f => (dataTarget b f).any (·.1 == k)
       -- the copy's rule needs `toOrig` unfolded to match: `erw`
-      let mut steps := #["simp only [" ++ C ++ ".ofOrig]", "erw [" ++ elimName b m "rec" ++ "_" ++ c.name.toString ++ "]",
+      let mut steps := #["simp only [" ++ free (C ++ ".ofOrig") ++ "]", "erw [" ++ elimName b m "rec" ++ "_" ++ c.name.toString ++ "]",
         "simp only [" ++ recOf k ++ "_" ++ (← dc c.name.toString) ++ "]"]
       for f in c.fields do
         let some i' := copyField f | continue
@@ -6647,7 +6798,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
         -- the recursion over the copies at the constructor, its case read back: the copies'
         -- recursions are the public ones, and what is at `toOrig (ofOrig l)` is what is at `l`
         let copyRecs := order.filter (fun i' => scope.contains (memberOf i')) |>.map fun i' => copyName i' ++ ".rec_ofOrig"
-        let mut steps := #["simp only [" ++ recOf k ++ ".eq_1, " ++ pubCtor ++ "]",
+        let mut steps := #["simp only [" ++ recOf k ++ ".eq_1, " ++ free pubCtor ++ "]",
           "erw [" ++ free (elimName b m "rec" ++ "_" ++ c.name.toString) ++ "]",
           "try dsimp only [Mumi.Up.down, Mumi.Up.up]"] ++
           (if copyRecs.isEmpty then #[] else #["repeat (first " ++ String.join (copyRecs.toList.map fun l => "| rw [" ++ l ++ "] ") ++ ")"]) ++
@@ -6679,14 +6830,14 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
           let clhs := app ("@" ++ hn.toString ++ ".casesOn") (pa ++ #["motive"] ++ result ++ #[major] ++ minorNames)
           let crhs := app ("@" ++ minor b k ci) (fieldNames c)
           let from_ := (steps.findIdx? (· == "apply eq_of_heq")).getD 0
-          let csteps := #["simp only [" ++ hn.toString ++ ".casesOn.eq_1, " ++ pubCtor ++ "]",
+          let csteps := #["simp only [" ++ hn.toString ++ ".casesOn.eq_1, " ++ free pubCtor ++ "]",
             "erw [" ++ free (elimName b m "casesOn" ++ "_" ++ c.name.toString) ++ "]", "try dsimp only"] ++
             steps.extract from_ steps.size
           emit (localRed ++ "theorem " ++ hn.toString ++ ".casesOn_" ++ (← dc c.name.toString) ++ " " ++ ps ++ " " ++ (← dc mot) ++ " " ++
             join (← cminors.mapM dc) ++ " " ++ (← dc (← fieldsDecl c)) ++ " : " ++ clhs ++ " = " ++ (← dc crhs) ++
             " := by\n  " ++ String.intercalate "\n  " csteps.toList)
         continue
-      let mut steps := #["simp only [" ++ recOf k ++ ".eq_1, " ++ pubCtor ++ "]", "erw [" ++ elimName b m "rec" ++ "_" ++ c.name.toString ++ "]",
+      let mut steps := #["simp only [" ++ recOf k ++ ".eq_1, " ++ free pubCtor ++ "]", "erw [" ++ elimName b m "rec" ++ "_" ++ c.name.toString ++ "]",
         "try dsimp only", "apply eq_of_heq"]
       for _ in copies do steps := steps.push "refine (cast_heq _ _).trans ?_"
       for f in copies do
@@ -6702,6 +6853,9 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
       emit ("theorem " ++ name ++ " " ++ eqBinders ++ " " ++ (← dc (← fieldsDecl c)) ++ " : " ++ lhs ++ " = " ++ rhs ++
         " := by\n  " ++ String.intercalate "\n  " steps.toList)
   if hasProp then publishNestedJoint b dn ns
+  if let some eqs := eqs? then
+    equations.set none
+    liftTermElabM <| publishEquationsOverNesting b dn ns eqs
 
 end Mumi.IndRec.Family
 
@@ -6820,8 +6974,7 @@ partial def elaborateAny (elems : Array Syntax) : CommandElabM Unit := do
       try
         elaborateAny elems
         if (← Family.equations.get).isSome then
-          throwError "IR prototype does not yet take an equation between carriers in this block (beside nested \
-            occurrences, or carriers of several components)"
+          throwError "IR prototype does not yet take an equation between carriers of several components"
       finally Family.equations.set none
       return
   -- an index Lean would promote is a parameter, unless the block does not go through so

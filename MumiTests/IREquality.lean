@@ -120,7 +120,7 @@ def El : A → Type
 end
 end AtConstructor
 
-/-! The left side is a field, and there are no nested occurrences beside it. -/
+/-! The left side is a field. -/
 
 /-- error: IR continuations may use recursive fields only through their decoders -/
 #guard_msgs in
@@ -131,17 +131,6 @@ inductive A1 : Type where
 def El1 : A1 → Type
   | .a0 => Nat
   | .a1 x h => El1 x
-end
-
-/-- error: IR prototype does not yet take an equation between carriers in this block (beside nested occurrences, or carriers of several components) -/
-#guard_msgs in
-mutual
-inductive A2 : Type where
-  | a0 : A2
-  | a1 (x y : A2) (h : x = y) (xs : List A2) : A2
-def El2 : A2 → Type
-  | .a0 => Nat
-  | .a1 x y h xs => El2 x
 end
 
 end Upper
