@@ -248,7 +248,10 @@ Its restrictions, beyond the general ones below:
 - `X.rec` compiles whoever declares the graph block: where that is Lean, its kernel
   recursor gets a copy proven equal to it (`Mumi/CompileRecursors.lean`).
 - A carrier gets a view from its `X.casesOn` (`Mumi.addViewByCases`), so `match` runs
-  through it.
+  through it, and a definition has an equation for each constructor
+  (`MumiTests/IRMatchIndexed.lean`). In lower mode a carrier with a constructor at an index
+  that has its type only by a decoder computing, `(c, d)` at `F (cons c d)`, is matched by
+  `cases` instead, and has only the one equation.
 
 ## Components, and members in different universes
 

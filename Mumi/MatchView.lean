@@ -687,12 +687,21 @@ where
         binders := binders.set! i v
         cols := cols.set! i { c with term := v }
         rows := rows.map fun r => { r with pats := r.pats.set! i (mkHole v).raw }
+      else if let some p ← (if passed.contains i then onlyPat? c rows i else pure none) then
+        -- the one row there is says itself what is there: `0`, where the view is at `0`
+        binders := binders.set! i p
+        rows := rows.map fun r => { r with pats := r.pats.set! i (mkHole p).raw }
       else if fresh.contains i || !c.term.isIdent then
         let y := (← withFreshMacroScope `(x)).raw
         modify fun s => { s with temps := s.temps.push y }
         binders := binders.set! i y
         cols := cols.set! i { c with term := y }
     return (binders, cols, rows)
+  /-- The pattern at column `i`, passed on, of the only row, where it needs no view. -/
+  onlyPat? (c : Col) (rows : Array Row) (i : Nat) : TermElabM (Option Syntax) := do
+    let #[r] := rows | return none
+    let some p := r.pats[i]? | return none
+    return if ← needs c.ty? p then none else some p
   /-- The variable every row names at column `i`, if they all name the same. -/
   sameVar? (rows : Array Row) (i : Nat) : TermElabM (Option Syntax) := do
     let some r := rows[0]? | return none

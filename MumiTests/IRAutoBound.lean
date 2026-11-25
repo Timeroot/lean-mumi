@@ -35,7 +35,8 @@ example : {n : Nat} → V n → V (n + 1) := @V.w
 def len : V n → Nat
   | .v _ => 0
   | .w v => len v + 1
-example : len (.w (.v .nat)) = 1 := by decide +kernel
+example (v : V n) : len (.w v) = len v + 1 := by rw [len]
+example : len (.w (.v .nat)) = 1 := by simp [len]
 end Index
 
 /-! One whose type names another, a constant's argument, a binder written without its type, and a
@@ -90,7 +91,8 @@ example : {n : Nat} → V n → V (n + 1) := @V.w
 def len : V n → Nat
   | .v _ => 0
   | .w v => len v + 1
-example : len (.w (.v .nat)) = 1 := by decide +kernel
+example (v : V n) : len (.w v) = len v + 1 := by rw [len]
+example : len (.w (.v .nat)) = 1 := by simp [len]
 end Index
 
 /-! One whose type names another, a constant's argument, a binder written without its type, and a

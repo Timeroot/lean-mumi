@@ -633,16 +633,19 @@ private def splitRows (sp : Split) (others : Array Syntax) (at_ : Nat) (rows : A
       | .any => pure ()
   return some alts
 
-/-- Whether a constructor of the member `m` concludes at anything but variables. -/
-private def concludesAtTerm (m : Name) : MetaM Bool := do
-  let some casesOn := (← getEnv).find? (m ++ `casesOn) | return false
-  let names := casesOn.type.getForallBinderNames
-  let some tAt := (names.idxOf? `t).orElse fun _ => names.idxOf? `h | return false
-  (names.drop (tAt + 1)).anyM fun c => do
-    let some ci := (← getEnv).find? (m ++ c) | return false
-    forallTelescope ci.type fun xs r => do
-      let idxs := r.getAppArgs.filter (!xs.contains ·)
-      return !idxs.isEmpty
+/-- Whether a constructor of `m` concludes at an index that has its type only by a decoder
+computing: `(c, d)`, at `F (cons c d)`. -/
+private def concludesByDecoding (m : Name) (ctors : List Name) : MetaM Bool := do
+  ctors.anyM fun c => do
+    let some ci := (← getEnv).find? c | return false
+    forallTelescope ci.type fun _ r => do
+      let mut ty ← inferType (mkConst m (ci.levelParams.map mkLevelParam))
+      for a in r.getAppArgs do
+        let .forallE _ d b _ := ty | return false
+        if (← instantiateMVars (← inferType a)).getAppFn != d.getAppFn && d.getAppFn.isConst then
+          return true
+        ty := b.instantiate1 a
+      return false
 
 /-- A `Prop` member that is a definition: its constructors, whose names its `casesOn` has for
 its cases.  Lean's `match` has nothing to elaborate its patterns against, `cases` does. -/
@@ -654,20 +657,18 @@ private def propMember? (x : Expr) : MetaM (Option Split) := do
   unless (env.find? m).any (·.isDefinition) do return none
   -- or a data member Meta's unifier is kept out of, whose `match` would have it compare what its
   -- constructors conclude at: `X.ctorIdx` is irreducible for that reason (`addCtorIdxByCases`)
-  let splitHere ← if ← isProp ty then pure true else do
-    if !(env.contains (m ++ `ctorIdx)) then pure false
-    else if (← getReducibilityStatus (m ++ `ctorIdx)) != .irreducible then pure false
-    else
-      let some (.defnInfo ii) := env.find? (m ++ `casesOn) | pure false
-      let _ := ii
-      concludesAtTerm m
-  unless splitHere do return none
   let some casesOn := env.find? (m ++ `casesOn) | return none
   let names := casesOn.type.getForallBinderNames
   -- a `Prop` member's major may be `h`, where its recursion is the kernel's
   let some tAt := (names.idxOf? `t).orElse fun _ => names.idxOf? `h | return none
   let ctors := (names.drop (tAt + 1)).map (m ++ ·)
   unless ctors.all env.contains do return none
+  -- or a data member whose `match` would have Meta compute a decoder of an encoding its unifier
+  -- is kept out of: `X.ctorIdx` is irreducible for that reason (`addCtorIdxByCases`)
+  unless ← isProp ty do
+    unless env.contains (m ++ `ctorIdx) do return none
+    unless (← getReducibilityStatus (m ++ `ctorIdx)) == .irreducible do return none
+    unless ← concludesByDecoding m ctors do return none
   -- a constructor that is a pattern already is Lean's to compile
   if ctors.any (hasMatchPatternAttribute env) then return none
   return some { ctors, numParams := 0 }
