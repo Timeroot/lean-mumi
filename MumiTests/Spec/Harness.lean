@@ -379,6 +379,8 @@ private def nestedHead? (members : Array Name) (params : Array Expr) (t : Expr) 
   let lctx ← getLCtx
   let sorted := (locals.qsort fun a b => (lctx.get! a).index < (lctx.get! b).index).map mkFVar
   -- the binders' universes too: one nesting met twice is one target
+  -- explicit, as the arguments of a motive are, however the constructor binds them
+  withNewBinderInfos (sorted.map fun x => (x.fvarId!, .default)) do
   instantiateMVars (← mkLambdaFVars sorted n)
 
 /-- A nested target's application, under its locals' binders. -/

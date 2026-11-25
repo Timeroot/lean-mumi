@@ -5196,12 +5196,28 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
     try
       -- the recursion over the copies
       let envNow ← Lean.getEnv
-      let raw : Array Mumi.Displayed.Member := b.members.map fun m =>
+      -- the members a recursor has a motive for, in its order, which need not be the block's: a
+      -- copy of `Eq` may come before a `Prop` member written, or be in another component
+      let scopeOf (source : Name) (dflt : Array Nat) : Lean.MetaM (Array Nat) := do
+        let some info := envNow.find? source | return dflt
+        let found ← forallTelescope info.type fun xs _ => do
+          let mut found : Array Nat := #[]
+          for x in xs do
+            let k? ← forallTelescope (← inferType x) fun ys c => do
+              unless c.isSort do return none
+              let some y := ys.back? | return none
+              let .const h _ := (← inferType y).getAppFn | return none
+              return b.members.findIdx? (ns ++ ·.name == h)
+            if let some k := k? then found := found.push k
+          return found
+        return if found.isEmpty || !found.all dflt.contains then dflt else found
+      let raw : Array Mumi.Displayed.Member ← b.members.mapM fun m => do
         let small := ns ++ m.name ++ Name.mkSimple "_nested__prop_rec"
-        { name := ns ++ m.name, prop := m.prop, ctors := m.ctors.map (ns ++ m.name ++ ·.name)
-          scope := if m.prop then props else datas
-          source := if m.prop && envNow.contains small then small else ns ++ m.name ++ `_nested_rec
-          out := ns ++ m.name ++ `_nested_joint
+        let source := if m.prop && envNow.contains small then small else ns ++ m.name ++ `_nested_rec
+        let scope ← scopeOf source (if m.prop then props else datas)
+        return {
+          name := ns ++ m.name, prop := m.prop, ctors := m.ctors.map (ns ++ m.name ++ ·.name)
+          scope := scope, source := source, out := ns ++ m.name ++ `_nested_joint
           minorNames := m.ctors.map fun c => Name.mkSimple (publicCtor m c).getString! }
       -- its statements over the originals
       let copies ← dn.nestings.mapM fun nest => do
@@ -5284,7 +5300,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
           { tgt with out := first ++ named s!"rec_{at_ + 1}" }
       let raw := if !over then raw else perm.map fun t =>
         let m := raw[rawOf t]!
-        { m with scope := (m.scope.map fun k => (perm.findIdx? (rawOf · == k)).getD k).qsort (· < ·) }
+        { m with scope := (m.scope.map fun k => (perm.findIdx? (rawOf · == k)).getD k) }
       unless ← Mumi.Displayed.buildJoint { numParams := np, members := raw, internal := "_nested_" } do
         throwError "no recursion over the copies"
       let stmts ← Mumi.Displayed.statementsOverNesting np (perm.map (targets[·]!)) first
@@ -5902,7 +5918,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
     catch e =>
       Lean.setEnv env0
       trace[Mumi] "no recursion over the data and the proofs at once: {e.toMessageData}"
-      if over then throwError "IR prototype could not build the recursor over the equations between carriers"
+      if over then throwError "IR prototype could not build the recursor over the equations between carriers: {e.toMessageData}"
       fallback
       publishCases fun _ => `motive
 
@@ -6865,7 +6881,8 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
             join (← cminors.mapM dc) ++ " " ++ (← dc (← fieldsDecl c)) ++ " : " ++ clhs ++ " = " ++ (← dc crhs) ++
             " := by\n  " ++ String.intercalate "\n  " csteps.toList)
         continue
-      let mut steps := #["simp only [" ++ recOf k ++ ".eq_1, " ++ free pubCtor ++ "]", "erw [" ++ elimName b m "rec" ++ "_" ++ c.name.toString ++ "]",
+      let mut steps := #["simp only [" ++ recOf k ++ ".eq_1, " ++ free pubCtor ++ "]", -- at the root, the only place there is for it: `erw` tries every subterm, at length
+        "first | refine (" ++ elimName b m "rec" ++ "_" ++ c.name.toString ++ " ..).trans ?_ | erw [" ++ elimName b m "rec" ++ "_" ++ c.name.toString ++ "]",
         "try dsimp only", "apply eq_of_heq"]
       for _ in copies do steps := steps.push "refine (cast_heq _ _).trans ?_"
       for f in copies do
