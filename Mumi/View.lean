@@ -1353,22 +1353,23 @@ def addViewRulesByRfl (mem : Name) (ctors : Array Name) : MetaM Unit := do
         else byRfl
       simpAttr.add name default .global
 
-/-- A `match` on an indexed member has the indices compared, by unfolding the view, and a recursion
-by unfolding the measure; where `X.ctorIdx` is kept from that (`addCtorIdxByCases`) they are too,
-what they compute to being said by rules. -/
-def sealIndexed (numParams : Nat) (members : Array (Name × Array Name)) : MetaM Unit := do
+/-- A recursion over a member by its size has Lean compare sizes, by unfolding the measure into the
+block's recursor, which is an encoding's; so does a `match` on an indexed member compare indices,
+by unfolding the view, where `X.ctorIdx` is kept from that (`addCtorIdxByCases`).  Both are sealed
+where rules say what they compute to. -/
+def sealOverRec (numParams : Nat) (members : Array (Name × Array Name)) : MetaM Unit := do
   for (mem, ctors) in members do
+    let ruled (n : Name) (rule : Name → Name) : MetaM Bool := do
+      let env ← getEnv
+      return env.contains n && ctors.all fun c => env.contains (rule c)
+    if ← ruled (mem ++ `_sizeOf_inst) fun c => c ++ `sizeOf_spec then
+      setIrreducibleAttribute (mem ++ `_sizeOf_inst)
     let idx := mem ++ `ctorIdx
     unless (← getEnv).contains idx do continue
     unless (← getReducibilityStatus idx) == .irreducible do continue
     if (← getConstInfo mem).type.getNumHeadForalls == numParams then continue
-    let ruled (n : Name) (rule : Name → Name) : MetaM Bool := do
-      let env ← getEnv
-      return env.contains n && ctors.all fun c => env.contains (rule c)
     if ← ruled (viewFnName mem) fun c => Name.mkStr mem s!"view_{c.getString!}" then
       setIrreducibleAttribute (viewFnName mem)
-    if ← ruled (mem ++ `_sizeOf_inst) fun c => c ++ `sizeOf_spec then
-      setIrreducibleAttribute (mem ++ `_sizeOf_inst)
 
 /-- What a block with no pre-terms gets of what `addViews` gives the others: `X.ctorIdx`
 and its rules, and a measure.  Each member's own failure is its own. -/
@@ -1388,7 +1389,7 @@ def addFactsOverRec (numParams : Nat) (members : Array (Name × Array Name)) : T
     discard <| attempt? `Mumi.view m!"no measure for `{mem}`" <| addMeasureByRec numParams mem
   for (mem, ctors) in members do
     addMeasureSpecs numParams mem ctors (first := (members[0]?.map (·.1)).getD mem)
-  sealIndexed numParams members
+  sealOverRec numParams members
 
 /-- A measure for each member encoded as a subtype, and `X.c.sizeOf_spec`.  After the block's
 rules are published: the recursor's measure is proved by them where it does not compute. -/

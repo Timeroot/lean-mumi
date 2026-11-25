@@ -108,7 +108,7 @@ extending a context takes a type at it. -/
 namespace Tied
 set_option mumi.mahlo false
 
-mumi_spec (xfail := [equations])
+mumi_spec
 mutual
 inductive Ctx : Type where
   | nil : Ctx
@@ -133,6 +133,14 @@ def depth {Γ : Ctx} {h : Ok Γ} (A : Ty Γ h) : Nat :=
     (fun _ _ _ _ => 0) (fun _ _ _ _ _ _ ihA ihB => max ihA ihB + 1) A
 example (Γ : Ctx) (h : Ok Γ) (A : Ty Γ h) (B : Ty (.snoc Γ h A) (.snoc Γ h A)) :
     depth (.pi Γ h A B) = max (depth A) (depth B) + 1 := rfl
+
+-- and by `match`, at the index a proof of the block is
+def size {Γ : Ctx} {h : Ok Γ} (A : Ty Γ h) : Nat := match A with
+  | .base _ _ => 0
+  | .pi _ _ A B => size B + (size A + 1)
+example (Γ : Ctx) (h : Ok Γ) (A : Ty Γ h) (B : Ty (.snoc Γ h A) (.snoc Γ h A)) :
+    size (.pi Γ h A B) = size B + (size A + 1) := by rw [size]
+example (Γ : Ctx) (h : Ok Γ) : size (.pi Γ h (.base Γ h) (.base _ (.snoc Γ h (.base Γ h)))) = 1 := by simp [size]
 
 end Tied
 
@@ -165,5 +173,13 @@ def depth {Γ : Ctx} {h : Ok Γ} (A : Ty Γ h) : Nat :=
     (fun _ _ _ _ => 0) (fun _ _ _ _ _ _ ihA ihB => max ihA ihB + 1) A
 example (Γ : Ctx) (h : Ok Γ) (A : Ty Γ h) (B : Ty (.snoc Γ h A) (.snoc Γ h A)) :
     depth (.pi Γ h A B) = max (depth A) (depth B) + 1 := rfl
+
+-- and by `match`, at the index a proof of the block is
+def size {Γ : Ctx} {h : Ok Γ} (A : Ty Γ h) : Nat := match A with
+  | .base _ _ => 0
+  | .pi _ _ A B => size B + (size A + 1)
+example (Γ : Ctx) (h : Ok Γ) (A : Ty Γ h) (B : Ty (.snoc Γ h A) (.snoc Γ h A)) :
+    size (.pi Γ h A B) = size B + (size A + 1) := by rw [size]
+example (Γ : Ctx) (h : Ok Γ) : size (.pi Γ h (.base Γ h) (.base _ (.snoc Γ h (.base Γ h)))) = 1 := by simp [size]
 
 end TiedLower
