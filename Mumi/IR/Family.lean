@@ -3995,6 +3995,17 @@ private def publishOverEquations (eqs : Equations) (ns : Name) (inp : Mumi.Displ
   let hide (n : Name) : Name := n.getPrefix ++ Name.mkSimple ("_nested_" ++ n.getString!)
   let np := inp.numParams
   let isCopy (n : Name) : Bool := eqs.copies.any fun (e, _) => ns ++ e == n
+  -- the members written come before the copies, as before any nesting: a `Prop` member may be in
+  -- a component after theirs
+  let all := inp.members
+  let perm := (Array.range all.size).filter (!isCopy all[·]!.name) ++
+    (Array.range all.size).filter (isCopy all[·]!.name)
+  let members : Array Mumi.Displayed.Member := perm.map fun k =>
+    let m := all[k]!
+    -- a proposition's, left out, is every proposition in the order there was
+    let scope := if m.prop && m.scope.isEmpty then (Array.range all.size).filter (all[·]!.prop) else m.scope
+    { m with scope := scope.map fun j => (perm.idxOf? j).getD j }
+  let inp := { inp with members, allOrder := (Array.range all.size).map fun j => (perm.idxOf? j).getD j }
   bridgeEquations eqs ns np inp.internal
   -- the constructors, each taking the equation
   let held := eqs.ctors.map fun (m, c) => (hide (ns ++ m ++ c), ns ++ m ++ c)
@@ -5301,7 +5312,10 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
       let raw := if !over then raw else perm.map fun t =>
         let m := raw[rawOf t]!
         { m with scope := (m.scope.map fun k => (perm.findIdx? (rawOf · == k)).getD k) }
-      unless ← Mumi.Displayed.buildJoint { numParams := np, members := raw, internal := "_nested_" } do
+      -- the induction over everything takes the data, the copies among them, and then the proofs
+      let allOrder := (← scopeOf (first ++ `_nested_recAll) (datas ++ props)).map fun k =>
+        if over then (perm.findIdx? (rawOf · == k)).getD k else k
+      unless ← Mumi.Displayed.buildJoint { numParams := np, members := raw, internal := "_nested_", allOrder } do
         throwError "no recursion over the copies"
       let stmts ← Mumi.Displayed.statementsOverNesting np (perm.map (targets[·]!)) first
       let statements := (Array.range targets.size).map fun t => stmts[(perm.idxOf? t).getD 0]!
@@ -7068,7 +7082,10 @@ where
   -- induction-recursion joins it, with what lies between, which it may need:
   -- one recursion, as in a `mutual`, and one universe up the only place its
   -- indices can be
-  let isIR (g : Array Syntax) := g.any isInductive && g.any (·[1].isOfKind ``Parser.Command.definition)
+  -- carriers with no decoder are one here where they are kept here for their proofs
+  let keptHere ← Family.carriersHere.get
+  let isIR (g : Array Syntax) := g.any isInductive &&
+    (keptHere || g.any (·[1].isOfKind ``Parser.Command.definition))
   let mut i := 0
   while i < groups.size do
     let (comp, l) := groups[i]!
@@ -7076,7 +7093,7 @@ where
     -- the block's one recursion is over the proofs as well
     let props := (← (comp.filter isInductive).filterM isPropInductive).size
     let allProp := props > 0 && props == (comp.filter isInductive).size
-    if (!l.isEmpty || allProp) && !isIR comp then
+    if (!l.isEmpty || allProp) && (allProp || !isIR comp) then
       let carriers (g : Array Syntax) := (g.filter isInductive).map (·[1][1][0].getId)
       if let some j := (Array.range i).find? fun j =>
           (allProp || groups[j]!.2 == l) && isIR groups[j]!.1 && comp.any (mentions · (carriers groups[j]!.1)) then

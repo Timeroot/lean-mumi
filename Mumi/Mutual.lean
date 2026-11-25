@@ -104,19 +104,34 @@ meta def publishIRInjs (elems : Array Syntax) : CommandElabM Unit := do
       discard <| liftTermElabM <| MultiuniverseInductive.attempt? `Mumi m!"no `brecOn` for `{mem}`" do
         IndInd.addBRecOn params ii.levelParams level mems
 
-/-- Whether a block elaborated by another route left a `Prop` member with no recursor.  A proof there
-carries a datum nothing vouches for, the erasure's well-formedness being a function of the data alone,
-so the type declared is not the least one either: only one encoding has the well-formedness and the
-proofs in one `mutual`. -/
+/-- Whether a block elaborated by another route left something of it unsaid.  A `Prop` member with no
+recursor: a proof there carries a datum nothing vouches for, the erasure's well-formedness being a
+function of the data alone, so the type declared is not the least one either; only one encoding has
+the well-formedness and the proofs in one `mutual`.  A constructor at a copy of a nested occurrence,
+as of an equation between values of an indexed member.  A recursor with no motive for a `Prop`
+member. -/
 meta def leftWithoutRecursor (elems : Array Syntax) : CommandElabM Bool := do
   let ns ← getCurrNamespace
   let env ← getEnv
+  let mut mems : Array (Name × Bool) := #[]
   for e in elems do
     unless e[1].isOfKind ``Lean.Parser.Command.«inductive» do continue
     let mem := ns ++ e[1][1][0].getId
     let some info := env.find? mem | continue
     let isProp ← liftTermElabM <| Meta.forallTelescope info.type fun _ s => pure s.isProp
     if isProp && !env.contains (mem ++ `rec) then return true
+    mems := mems.push (mem, isProp)
+    for c in e[1][4].getArgs do
+      let some ci := env.find? (mem ++ c[3].getId) | continue
+      if ci.type.getUsedConstants.any fun n => match n with
+          | .str _ s => s.startsWith "nested_"
+          | _ => false then return true
+  -- Lean's own recursors have every motive
+  for (m, isProp) in mems do
+    if isProp || (env.find? m).any (·.isInductive) then continue
+    let some r := env.find? (m ++ `rec) | continue
+    for (p, pIsProp) in mems do
+      if pIsProp && !r.type.getUsedConstants.contains p then return true
   return false
 
 /-- The constructors' binders that `elems` writes without a type, `(p)`, with the types Lean inferred
@@ -173,6 +188,7 @@ meta def withBinderTypes (elems : Array Syntax) : CommandElabM (Array Syntax) :=
 what it was read as stands if that does not go through. -/
 meta def retryIfWithoutRecursor (before : Command.State) (elems : Array Syntax) : CommandElabM Unit := do
   unless ← leftWithoutRecursor elems do return
+  trace[Mumi.rescue] "read again, with its proofs in one `mutual`"
   let after ← get
   let elems ← try withBinderTypes elems catch _ => pure elems
   set before
@@ -190,10 +206,17 @@ meta def retryIfWithoutRecursor (before : Command.State) (elems : Array Syntax) 
           IndRec.Family.carriersHere.set false
         publishIRInjs bare
         IndInd.deriveWrittenAgainstMembers views
-      pure !(← errorLoggedSince nmsgs)
+      if ← errorLoggedSince nmsgs then
+        let said ← ((← get).messages.reportedPlusUnreported.toList.drop nmsgs).filterMapM fun m => do
+          if m.severity == .error then return some (← m.data.toString) else return none
+        set after
+        trace[Mumi.rescue] "the encoding with its proofs in one `mutual` said: {said}"
+        return
+      pure true
     catch ex =>
+      set after
       trace[Mumi.rescue] "the encoding with its proofs in one `mutual` did not take: {ex.toMessageData}"
-      pure false
+      return
   unless ok do set after
 
 /-- Shared interception point for every Mumi `mutual` translation.  A mixed

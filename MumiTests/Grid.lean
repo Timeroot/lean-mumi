@@ -55,7 +55,7 @@ end
 end lower_ctor_o_beside_written
 
 namespace o_carrier_list_o_eq_auto
-mumi_spec (xfail := [ctors, injEq, inject, sizeOf, ctorIdx, matching, equations, rec, recOn, casesOn])
+mumi_spec (simp := [M.rec_node, M.casesOn_node])
 mutual
 inductive Ctx : Type where
   | nil : Ctx
@@ -69,7 +69,7 @@ end o_carrier_list_o_eq_auto
 namespace lower_nat_prod_free_param_auto
 set_option mumi.mahlo true
 set_option maxRecDepth 8000
-mumi_spec (xfail := [rec, recOn, casesOn])
+mumi_spec
 mutual
 inductive M (α : Type u) : Nat → Type u where
   | leaf (i : α) : M α 0
@@ -109,7 +109,7 @@ end
 end upper_carrier_fun_field_auto
 
 namespace o_ctor_fun_free_eq_param_written
-mumi_spec (xfail := [ctors, injEq, inject, sizeOf, ctorIdx, matching, equations, rec, recOn, casesOn])
+mumi_spec (xfail := [axioms])
 mutual
 inductive Ctx (α : Type u) : Type u where
   | nil : Ctx α
@@ -126,7 +126,7 @@ end
 end o_ctor_fun_free_eq_param_written
 
 namespace o_nat_optlist_beside_auto
-mumi_spec (simp := [M.casesOn_node]) (xfail := [rec, recOn, casesOn])
+mumi_spec (simp := [M.rec_node, M.casesOn_node])
 mutual
 inductive M : Nat → Type where
   | base : M 0
@@ -198,7 +198,7 @@ end upper_nat_o_o_eq_param_written
 namespace lower_carrier_o_free_eq_auto
 set_option mumi.mahlo true
 set_option maxRecDepth 8000
-mumi_spec (xfail := [rec, recOn, casesOn])
+mumi_spec
 mutual
 inductive Ctx : Type where
   | nil : Ctx
@@ -231,7 +231,7 @@ end o_o_prod_field_eq_written
 
 namespace upper_ctor_list_field_param_auto
 set_option mumi.mahlo false
-mumi_spec (simp := [M.rec_node, M.casesOn_node]) (xfail := [equations, axioms])
+mumi_spec (simp := [M.rec_node, M.casesOn_node]) (xfail := [axioms])
 mutual
 inductive Ctx (α : Type u) : Type u where
   | nil : Ctx α
@@ -298,7 +298,7 @@ end lower_ctor_optlist_o_param_auto
 
 namespace upper_o_fun_free_eq_written
 set_option mumi.mahlo false
-mumi_spec (xfail := [rec, recOn, casesOn, axioms])
+mumi_spec (xfail := [axioms])
 mutual
 inductive M : Type where
   | base : M
@@ -327,7 +327,27 @@ inductive P (α : Type u) : M α → Prop where
 end
 end o_o_o_beside_param_written
 
--- lower_carrier_optlist_free_eq_auto: an equation over a nesting, beside a proposition whose constructor has a datum its conclusion does not name, is not declared
+namespace lower_carrier_optlist_free_eq_auto
+set_option mumi.mahlo true
+set_option maxRecDepth 8000
+mumi_spec (simp := [M.rec_node, M.casesOn_node])
+mutual
+inductive Ctx : Type where
+  | nil : Ctx
+  | ext (c : Ctx) (x : M c) : Ctx
+inductive M : Ctx → Type where
+  | base : M c
+  | node (x y : M c) (h : x = y) (ns : Option (List (M c))) : M c
+  | pi (x : M c) (f : El c x → M c) : M c
+inductive P : (c : Ctx) → M c → Prop where
+  | base : P c .base
+  | any (c : Ctx) (x y : M c) (p : P c x) : P c y
+def El : (c : Ctx) → M c → Type
+  | _, .base => Nat
+  | _, .node x y h ns => El _ x
+  | _, .pi x f => (z : El _ x) → El _ (f z)
+end
+end lower_carrier_optlist_free_eq_auto
 
 namespace upper_ctor_prod_o_written
 set_option mumi.mahlo false
@@ -350,7 +370,7 @@ end
 end upper_ctor_prod_o_written
 
 namespace o_nat_list_beside_param_written
-mumi_spec (simp := [M.casesOn_node]) (xfail := [rec, recOn, casesOn])
+mumi_spec (simp := [M.rec_node, M.casesOn_node])
 mutual
 inductive M (α : Type u) : Nat → Type u where
   | leaf (i : α) : M α 0
@@ -376,7 +396,7 @@ end o_carrier_fun_o_written
 
 namespace upper_carrier_list_free_param_auto
 set_option mumi.mahlo false
-mumi_spec (simp := [M.casesOn_node]) (xfail := [sizeOf, equations, rec, recOn, casesOn])
+mumi_spec (simp := [M.rec_node, M.casesOn_node]) (xfail := [axioms])
 mutual
 inductive Ctx (α : Type u) : Type u where
   | nil : Ctx α
@@ -418,7 +438,7 @@ end lower_nat_o_field_eq_written
 
 namespace upper_carrier_fun_beside_eq_auto
 set_option mumi.mahlo false
-mumi_spec (xfail := [rec, recOn, casesOn, axioms])
+mumi_spec (xfail := [axioms])
 mutual
 inductive Ctx : Type where
   | nil : Ctx

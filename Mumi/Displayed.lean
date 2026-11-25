@@ -104,6 +104,8 @@ structure Input where
   members : Array Member
   /-- What the frontend's own eliminators are called: `X.<internal>rec` and so on. -/
   internal : String
+  /-- The members as the frontend's induction over everything takes them, where not as here. -/
+  allOrder : Array Nat := #[]
   deriving Inhabited
 
 private def Input.elim (inp : Input) (k : Nat) (s : String) : Name :=
@@ -1239,7 +1241,7 @@ private def Ctx.addValueQ (c : Ctx) (scope : Array Nat) : MetaM Unit := do
 
 /-- `QALL` and `LEM`, by the induction over everything; then `J`. -/
 private def Ctx.addAll (c : Ctx) : MetaM Unit := do
-  let ks := Array.range c.inp.members.size
+  let ks := if c.inp.allOrder.isEmpty then Array.range c.inp.members.size else c.inp.allOrder
   let mots ← ks.mapM fun k => c.overMember k fun idx x =>
     if c.inp.members[k]!.prop then c.lemStmt k idx x else pure (mkAppN (c.aux k "Q") (idx.push x))
   let recOfMember (k : Nat) : MetaM Expr := constAt (c.inp.elim k "recAll")

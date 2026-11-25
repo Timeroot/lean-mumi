@@ -1355,8 +1355,8 @@ def addViewRulesByRfl (mem : Name) (ctors : Array Name) : MetaM Unit := do
 
 /-- A recursion over a member by its size has Lean compare sizes, by unfolding the measure into the
 block's recursor, which is an encoding's; so does a `match` on an indexed member compare indices,
-by unfolding the view, where `X.ctorIdx` is kept from that (`addCtorIdxByCases`).  Both are sealed
-where rules say what they compute to. -/
+by unfolding the view, where `X.ctorIdx` is kept from that (`addCtorIdxByCases`) or a constructor is
+over a nesting.  Both are sealed where rules say what they compute to. -/
 def sealOverRec (numParams : Nat) (members : Array (Name × Array Name)) : MetaM Unit := do
   for (mem, ctors) in members do
     let ruled (n : Name) (rule : Name → Name) : MetaM Bool := do
@@ -1364,10 +1364,14 @@ def sealOverRec (numParams : Nat) (members : Array (Name × Array Name)) : MetaM
       return env.contains n && ctors.all fun c => env.contains (rule c)
     if ← ruled (mem ++ `_sizeOf_inst) fun c => c ++ `sizeOf_spec then
       setIrreducibleAttribute (mem ++ `_sizeOf_inst)
-    let idx := mem ++ `ctorIdx
-    unless (← getEnv).contains idx do continue
-    unless (← getReducibilityStatus idx) == .irreducible do continue
     if (← getConstInfo mem).type.getNumHeadForalls == numParams then continue
+    let idx := mem ++ `ctorIdx
+    let env ← getEnv
+    let kept ← if env.contains idx then pure ((← getReducibilityStatus idx) == .irreducible) else pure false
+    -- at a constructor over a nesting the view is the constructor's by its rule alone: unfolding it
+    -- does not come to that, and takes long not to
+    let overNesting := ctors.any fun c => env.contains (c.getPrefix ++ Name.mkSimple ("_nested_" ++ c.getString!))
+    unless kept || overNesting do continue
     if ← ruled (viewFnName mem) fun c => Name.mkStr mem s!"view_{c.getString!}" then
       setIrreducibleAttribute (viewFnName mem)
 

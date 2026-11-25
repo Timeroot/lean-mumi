@@ -26,37 +26,33 @@ MARKS = {
     "upper_o_optlist_field_eq_param_written":
         "(simp := [M.rec_node, M.casesOn_node]) (xfail := [axioms])",
     "o_carrier_list_o_eq_auto":
-        "(xfail := [ctors, injEq, inject, sizeOf, ctorIdx, matching, equations, rec, recOn, casesOn])",
-    "lower_nat_prod_free_param_auto":
-        "(xfail := [rec, recOn, casesOn])",
+        "(simp := [M.rec_node, M.casesOn_node])",
     "upper_carrier_fun_field_auto":
         "(xfail := [axioms])",
     "o_ctor_fun_free_eq_param_written":
-        "(xfail := [ctors, injEq, inject, sizeOf, ctorIdx, matching, equations, rec, recOn, casesOn])",
+        "(xfail := [axioms])",
     "o_nat_optlist_beside_auto":
-        "(simp := [M.casesOn_node]) (xfail := [rec, recOn, casesOn])",
+        "(simp := [M.rec_node, M.casesOn_node])",
     "lower_o_list_o_param_written":
         "(simp := [M.rec_node, M.casesOn_node])",
     "upper_carrier_prod_beside_eq_param_written":
         "(xfail := [axioms])",
     "upper_nat_o_o_eq_param_written":
         "(xfail := [axioms])",
-    "lower_carrier_o_free_eq_auto":
-        "(xfail := [rec, recOn, casesOn])",
     "upper_ctor_list_field_param_auto":
-        "(simp := [M.rec_node, M.casesOn_node]) (xfail := [equations, axioms])",
+        "(simp := [M.rec_node, M.casesOn_node]) (xfail := [axioms])",
     "lower_ctor_optlist_o_param_auto":
         "(simp := [M.rec_node, M.casesOn_node])",
     "upper_o_fun_free_eq_written":
-        "(xfail := [rec, recOn, casesOn, axioms])",
+        "(xfail := [axioms])",
     "lower_carrier_optlist_free_eq_auto":
-        "SKIP: an equation over a nesting, beside a proposition whose constructor has a datum its conclusion does not name, is not declared",
+        "(simp := [M.rec_node, M.casesOn_node])",
     "o_nat_list_beside_param_written":
-        "(simp := [M.casesOn_node]) (xfail := [rec, recOn, casesOn])",
+        "(simp := [M.rec_node, M.casesOn_node])",
     "upper_carrier_list_free_param_auto":
-        "(simp := [M.casesOn_node]) (xfail := [sizeOf, equations, rec, recOn, casesOn])",
+        "(simp := [M.rec_node, M.casesOn_node]) (xfail := [axioms])",
     "upper_carrier_fun_beside_eq_auto":
-        "(xfail := [rec, recOn, casesOn, axioms])",
+        "(xfail := [axioms])",
 }
 
 
