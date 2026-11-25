@@ -226,7 +226,7 @@ inductive U : Type where
   | of (v : V 0) : U
 inductive V : Nat → Type where
   | v (a : U) : V 0
-  | w {n : Nat} (v : V n) : V (n + 1)
+  | w (v : V n) : V (n + 1)
 def El : U → Type
   | .nat => Nat
   | .pi a b => (x : El a) → El (b x)

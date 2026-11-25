@@ -145,7 +145,7 @@ end
 end AtNested
 
 
-/-! Refused: a side built out of a nested occurrence, and a nesting at a constructor's local. -/
+/-! Refused: a side built out of a nested occurrence. -/
 
 /-- error: IR prototype does not yet take an equation between carriers with a side built out of a nested occurrence -/
 #guard_msgs in
@@ -158,20 +158,6 @@ def El1 : A1 → Type
   | .a0 => Nat
   | .a1 xs => Nat
   | .a2 x xs h => El1 x
-end
-
-/-- error: IR prototype could not build the recursor over the equations between carriers -/
-#guard_msgs in
-mutual
-inductive Ctx : Type where
-  | nil : Ctx
-  | ext (c : Ctx) (as : List (Ty c)) : Ctx
-inductive Ty : Ctx → Type where
-  | base (c : Ctx) : Ty c
-  | eq (c : Ctx) (a b : Ty c) (h : a = b) : Ty c
-def El : (c : Ctx) → Ty c → Type
-  | _, .base c => Nat
-  | _, .eq c a b h => El c a × El c b
 end
 
 end Upper

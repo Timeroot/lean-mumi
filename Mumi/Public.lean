@@ -577,9 +577,9 @@ whose copies' round trips are `trips`.  A recursor's rule at a constructor is it
 minor premise at the fields and at the recursion's value at each field that
 takes a hypothesis; a case split's is its minor premise at the fields. -/
 def addTripRules (numParams : Nat) (trips : Array Name) (recs cases : Array Name)
-    (joints : Array Name := #[]) : TermElabM Unit :=
+    (joints : Array Name := #[]) (locked : Array Name := #[]) : TermElabM Unit :=
   withCanUnfoldPred (fun cfg info => do
-      if joints.contains info.name then return false
+      if joints.contains info.name || locked.contains info.name then return false
       canUnfoldDefault cfg info) do
   let joints : JointRecs := { numParams, names := joints }
   for r in recs do
@@ -699,6 +699,10 @@ def addCaseRulesOverCopies (numParams : Nat) (mem : Name) (ctors : Array Name)
   let trips := copies.filterMap fun c =>
     if env.contains (c ++ `toOrig_ofOrig) then some (c ++ `toOrig_ofOrig) else none
   if trips.isEmpty then return
+  -- with the crossings left folded where that will do: the two ends of a cast are not one by them,
+  -- which comparing the two in full takes long to find out
+  addTripRules numParams trips #[] #[cases]
+    (locked := copies.flatMap fun c => #[c ++ `ofOrig, c ++ `toOrig])
   addTripRules numParams trips #[] #[cases]
 
 /-! ## A block of aliased inductives, joined

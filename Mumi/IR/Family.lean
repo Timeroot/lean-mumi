@@ -2,6 +2,7 @@ module
 
 public import Lean
 public import Mumi.IR.Frontend
+public import Mumi.IR.AutoBound
 public import Mumi.IR.FixedIndices
 public import Mumi.Options
 public import Mumi.Displayed
@@ -5094,6 +5095,15 @@ private def copyOrder (b : Block) (dn : Denested) : Array Nat := Id.run do
   for i in (Array.range dn.nestings.size).reverse do out := visit (dn.nestings.size + 1) out i
   return out
 
+/-- `e` is `pat` with something for each of its loose variables. -/
+private partial def fitsHoles (pat e : Expr) : Bool :=
+  if pat.isBVar || pat == e then true
+  else match pat, e with
+    | .app f a, .app g b => fitsHoles f g && fitsHoles a b
+    | .mdata _ p, e => fitsHoles p e
+    | p, .mdata _ e => fitsHoles p e
+    | _, _ => false
+
 open Lean.Meta in
 /-- The public eliminators of a denested block with a `Prop` member.  Over the copies the block is
 as any other, and `Mumi.Displayed` builds its one recursion.  What is published is that at motives
@@ -5202,7 +5212,9 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
           -- an indexed family at its parameters, its own indices the copy's last
           let nc := nest.cidx.size
           let ty := Lean.mkAppN ty.getAppFn (ty.getAppArgs.extract 0 (ty.getAppNumArgs - nc))
-          mkLambdaFVars (xs.pop.extract 0 (xs.size - 1 - nc)) ty
+          let front := xs.pop.extract 0 (xs.size - 1 - nc)
+          -- a local is explicit in the motives and the minor premises
+          withNewBinderInfos ((front.extract np front.size).map fun x => (x.fvarId!, .default)) do mkLambdaFVars front ty
       let targetsM ← written.mapM fun m => do
         let n := publicName m
         let info ← Lean.getConstInfo n
@@ -5224,11 +5236,15 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
         let .const h _ := ty.getAppFn | none
         let i ← dn.nestings.findIdx? (ns ++ ·.copy == h)
         some (copyName i)
-      -- `ty` is at the nesting `app` (at the parameters): an indexed family's at any indices
+      -- `ty` is at the nesting `app` (at the parameters): an indexed family's at any indices, one
+      -- at a constructor's locals at any for them
       let isAt (app ty : Lean.Expr) : Bool :=
-        app == ty || (!app.isLambda && ty.getAppFn == app.getAppFn
-          && ty.getAppNumArgs > app.getAppNumArgs
-          && ty.getAppArgs.extract 0 app.getAppNumArgs == app.getAppArgs)
+        let body := app.getLambdaBody
+        app == ty || (ty.getAppFn == body.getAppFn && ty.getAppNumArgs ≥ body.getAppNumArgs
+          && fitsHoles body (Lean.mkAppN ty.getAppFn (ty.getAppArgs.extract 0 body.getAppNumArgs)))
+      -- the locals a target takes before its major and its own indices
+      let localsOf (t : Nat) (ps : Array Lean.Expr) : Nat :=
+        (targets[t]!.app.beta ps).getNumHeadLambdas
       -- the order of the motives: the copies of `Eq` among the nestings, each after the last a
       -- constructor's field is of before one is of it, as Lean comes to them
       let perm : Array Nat ← if !over then pure (Array.range targets.size) else do
@@ -5492,9 +5508,9 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
           if q < written.size then fty.getAppFn.isConstOf targets[q]!.app.constName!
           else isAt (targets[q]!.app.beta ps) fty
       -- a nesting's, by the kernel's recursion over the original
-      let kernelRec (t : Nat) (ps : Array Lean.Expr) (lvl : Lean.Level) :
+      let kernelRec (t : Nat) (ps ls : Array Lean.Expr) (lvl : Lean.Level) :
           Lean.MetaM (Name × List Lean.Level × Array Lean.Expr × Lean.InductiveVal × Lean.RecursorVal) := do
-        let app := targets[t]!.app.beta ps
+        let app := targets[t]!.app.beta (ps ++ ls)
         let .const ind vs := app.getAppFn | throwError "a nesting with no inductive at its head"
         let ii ← Lean.getConstInfoInduct ind
         unless ii.all.length == 1 do throwError "a nesting into a mutual block"
@@ -5509,14 +5525,21 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
           let ps := front.extract 0 np
           let mots := front.extract np (np + nMotives)
           let mins := front.extract (np + nMotives) front.size
-          let mot := mots[(order.idxOf? t).getD 0]!
+          forallTelescope concl fun majors _ => do
+          let ls := majors.extract 0 (localsOf t ps)
+          let mot := (mots[(order.idxOf? t).getD 0]!).beta ls
           let lvl ← forallTelescope (← inferType mot) fun _ s => match s with
             | .sort u => pure u
             | _ => throwError "a motive does not end in a sort"
-          let (ind, recVs, args, ii, recI) ← kernelRec t ps lvl
+          let (ind, recVs, args, ii, recI) ← kernelRec t ps ls lvl
           let recTy ← instantiateForall (recI.type.instantiateLevelParams recI.levelParams recVs) args
           let minorsTy ← instantiateForall recTy #[mot]
           let start := firstMinor t
+          let lsVals ← ls.filterMapM fun l => do
+            let lty ← Lean.instantiateMVars (← inferType l)
+            match atOf ps lty with
+            | none => return none
+            | some q => return some (← atX (Lean.mkConst targets[q]!.out us) front l)
           let kMin ← forallBoundedTelescope minorsTy recI.numMinors fun ms _ => do
             ms.mapIdxM fun w mk => do
               let nf := (← Lean.getConstInfoCtor ii.ctors[w]!).numFields
@@ -5536,10 +5559,9 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
                         let idx := if q < written.size then fty.getAppArgs.extract np fty.getAppNumArgs else #[]
                         vals := vals.push (← if q < written.size then pure (Lean.mkAppN (Lean.mkConst targets[q]!.out us) (front ++ idx.push f))
                           else atX (Lean.mkConst targets[q]!.out us) front f)
-                  mkLambdaFVars (fs ++ ihs) (Lean.mkAppN mins[start + w]! (fs ++ vals))
-          forallTelescope concl fun majors _ => do
-            mkLambdaFVars (front ++ majors)
-              (Lean.mkAppN (Lean.mkConst (Lean.mkRecName ind) recVs) (args ++ #[mot] ++ kMin ++ majors))
+                  mkLambdaFVars (fs ++ ihs) (Lean.mkAppN mins[start + w]! (ls ++ fs ++ lsVals ++ vals))
+          mkLambdaFVars (front ++ majors) (Lean.mkAppN (Lean.mkConst (Lean.mkRecName ind) recVs)
+            (args ++ #[mot] ++ kMin ++ majors.extract ls.size majors.size))
         Lean.Elab.MultiuniverseInductive.addDef name lps stmt value (compile := false)
         Mumi.compileOrNoncomputable name
       -- what closes a goal at a minor premise's two readings, the fields' round trips and the
@@ -5581,17 +5603,24 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
           let mots := front.extract np (np + nMotives)
           let mins := front.extract (np + nMotives) front.size
           let (rawMots, rawMins) ← rawAt front
-          let mot := mots[(order.idxOf? t).getD 0]!
+          forallTelescope concl fun majors _ => do
+          let ls := majors.extract 0 (localsOf t ps)
+          let own := majors.extract ls.size majors.size
           let lhsAt (x : Lean.Expr) : Lean.MetaM Lean.Expr := do
             atX (Lean.mkConst (copy ++ `_nested_joint) us) (ps ++ rawMots ++ rawMins) (← ofO copy ps x)
           let rhsAt (x : Lean.Expr) : Lean.MetaM Lean.Expr := atX (Lean.mkConst targets[t]!.out us) front x
           let heqAt (x : Lean.Expr) : Lean.MetaM Lean.Expr := do mkHEq (← lhsAt x) (← rhsAt x)
-          let (ind, recVs, args, ii, recI) ← kernelRec t ps .zero
-          let motive ← forallTelescope concl fun majors _ => do
-            mkLambdaFVars majors (← heqAt majors.back!)
+          let (ind, recVs, args, ii, recI) ← kernelRec t ps ls .zero
+          let motive ← mkLambdaFVars own (← heqAt own.back!)
           let recTy ← instantiateForall (recI.type.instantiateLevelParams recI.levelParams recVs) args
           let minorsTy ← instantiateForall recTy #[motive]
           let start := firstMinor t
+          let atLs ← ls.filterMapM fun l => do
+            let lty ← Lean.instantiateMVars (← inferType l)
+            match atOf ps lty with
+            | none => return none
+            | some q => return some ((← rawValue front rawMots rawMins ps l).get!,
+                ← atX (Lean.mkConst targets[q]!.out us) front l)
           let kMin ← forallBoundedTelescope minorsTy recI.numMinors fun ms _ => do
             ms.mapIdxM fun w mk => do
               let nf := (← Lean.getConstInfoCtor ii.ctors[w]!).numFields
@@ -5627,18 +5656,17 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
                         haveTys := haveTys.push (← inferType hv)
                         haveVals := haveVals.push hv
                     | none => vals1 := vals1.push f
-                  let goal ← mkHEq (Lean.mkAppN mins[start + w]! (vals1 ++ hyps1))
-                    (Lean.mkAppN mins[start + w]! (fs ++ hyps2))
+                  let goal ← mkHEq (Lean.mkAppN mins[start + w]! (ls ++ vals1 ++ atLs.map (·.1) ++ hyps1))
+                    (Lean.mkAppN mins[start + w]! (ls ++ fs ++ atLs.map (·.2) ++ hyps2))
                   let decls := haveTys.map fun ty => (`_ir_h, fun (_ : Array Lean.Expr) => pure ty)
                   let pf ← withLocalDeclsD decls fun hs => do
                     let p ← proving goal script
                     mkLambdaFVars hs p
                   mkLambdaFVars (fs ++ ihs) (Lean.mkAppN pf haveVals)
-          forallTelescope concl fun majors _ => do
-            let x := majors.back!
-            return (← mkForallFVars (front ++ majors) (← heqAt x),
-              ← mkLambdaFVars (front ++ majors)
-                (Lean.mkAppN (Lean.mkConst (Lean.mkRecName ind) recVs) (args ++ #[motive] ++ kMin ++ majors)))
+          let x := majors.back!
+          return (← mkForallFVars (front ++ majors) (← heqAt x),
+            ← mkLambdaFVars (front ++ majors)
+              (Lean.mkAppN (Lean.mkConst (Lean.mkRecName ind) recVs) (args ++ #[motive] ++ kMin ++ own)))
         Lean.addDecl (.thmDecl { name := agreeName i, levelParams := lps, type := stmtTy, value })
       -- a proof over a copy: its index is the original's through the round trip, the value displayed
       -- there what the nesting's recursion computes by the agreement
@@ -6965,6 +6993,7 @@ declared right after what it refers to.  An inductive of a group's universe
 that names its carriers joins it, with the groups between, as does a `Prop`
 inductive that names them, at any universe. -/
 partial def elaborateAny (elems : Array Syntax) : CommandElabM Unit := do
+  let elems ← bindAutoBound elems
   let elems ← Family.normalizeSorts elems
   let elems ← Family.promoteParams elems
   -- an equation between carriers is read at a copy of `Eq`
