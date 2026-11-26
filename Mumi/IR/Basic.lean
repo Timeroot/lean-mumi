@@ -103,7 +103,8 @@ raw_def wfRoll {S : Type u} {D : S → Type (u+1)} (sig : Signature S D) (s : S)
     (args : _root_.IR.Desc.Args (Raw sig) (decode sig) (sig s))
     (h : _root_.IR.Desc.All (Raw sig) (decode sig) (fun t a => Wf sig t a) (sig s) args) :
     Wf sig s (roll sig s args) :=
-  .mk s _ (allPos sig (model sig).lt (model sig).wf (_root_.IR.childAcc sig) (sig s) args ((model sig).bound s args).property h)
+  .mk s _ ((_root_.IR.Stage.view_pack sig (model sig).lt _ _ s _).symm ▸
+    allPos sig (model sig).lt (model sig).wf (_root_.IR.childAcc sig) (sig s) args ((model sig).bound s args).property h)
 
 theorem wfAll (s : S) (a : Raw sig s) : Wf sig s a := _root_.IR.Stage.wfAll sig (model sig).lt s a
 

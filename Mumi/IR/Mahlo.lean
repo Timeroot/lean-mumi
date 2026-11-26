@@ -100,7 +100,7 @@ noncomputable def shadow : ∀ s (x : Stage.U sig (rel sig) s),
           i.1 s (Desc.map f hf (sig s) args) bound,
         rfl,
         (Stage.decode_rollAt sig (baseModel sig).lt (baseModel sig).wf _ i.1 s _ bound).trans
-          (Desc.eval_map f hf (sig s) args)⟩)
+          ((Desc.eval_map f hf (sig s) args).trans (Stage.decode_pack sig (rel sig) i ch s args).symm)⟩)
 
 end Flag
 

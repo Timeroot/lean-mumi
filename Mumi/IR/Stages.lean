@@ -9,7 +9,7 @@ public import Mumi.IR.Description
 set_option maxRecDepth 3000
 set_option linter.defProp false
 
-universe u v
+universe u v w w'
 
 namespace IR
 
@@ -50,7 +50,40 @@ def step (i : I) (prev : ∀ j, r j i → Family S D) : Family S D :=
     fun s => Desc.eval (Pred r i prev) (predDecode r) (sig s)⟩
 
 noncomputable def build (i : I) (h : Acc r i) : Family S D :=
-  @Acc.rec I r (fun _ _ => Family S D) (fun i _ ih => step sig r i ih) i h
+  @Acc.rec' I r (fun _ _ => Family S D) (fun i _ ih => step sig r i ih) i h
+
+/-- `build`'s unfolding.  Since the kernel renovation (lean4#13851) `Acc` has no large
+elimination: `Acc.rec'` is by choice, and this holds only as an equation. -/
+theorem build_intro (i : I) (children : ∀ j, r j i → Acc r j) :
+    build sig r i (.intro i children) = step sig r i (fun j h => build sig r j (children j h)) :=
+  Acc.rec'_intro _ i children
+
+/-- A node's code is its fields, along `build_intro`. -/
+theorem carrier_build (i : I) (children : ∀ j, r j i → Acc r j) (s : S) :
+    carrier (build sig r i (.intro i children)) s =
+      Desc.Args (Pred r i (fun j h => build sig r j (children j h))) (predDecode r) (sig s) :=
+  congrArg (fun F => carrier F s) (build_intro sig r i children)
+
+end Stage
+
+/-- Eliminate a value along a cast, by eliminating its image. -/
+def castRec {α β : Sort w} (e : α = β) {M : α → Sort w'} (f : (b : β) → M (cast e.symm b)) (a : α) : M a :=
+  (cast_cast e e.symm a ▸ f (cast e a) : M (cast (e.trans e.symm) a))
+
+theorem castRec_cast {α β : Sort w} (e : α = β) {M : α → Sort w'} (f : (b : β) → M (cast e.symm b)) (b : β) :
+    castRec e f (cast e.symm b) = f b := by subst e; rfl
+
+theorem decoder_cast {S : Type u} {D : S → Type v} {F G : Family S D} (h : F = G) (s : S)
+    (x : carrier G s) :
+    decoder F s (cast (congrArg (fun F => carrier F s) h.symm) x) = decoder G s x := by subst h; rfl
+
+theorem decoder_cast' {S : Type u} {D : S → Type v} {F G : Family S D} (h : F = G) (s : S)
+    (x : carrier F s) :
+    decoder F s x = decoder G s (cast (congrArg (fun F => carrier F s) h) x) := by subst h; rfl
+
+namespace Stage
+variable {S : Type u} {D : S → Type v} (sig : Signature S D)
+variable {I : Type u} (r : I → I → Prop)
 
 structure U (s : S) : Type u where
   stage : I
@@ -65,7 +98,12 @@ noncomputable def decode (s : S) (a : U sig r s) : D s :=
 
 noncomputable def pack (i : I) (children : ∀ j, r j i → Acc r j) (s : S)
     (args : Desc.Args (Pred r i (fun j h => build sig r j (children j h))) (predDecode r) (sig s)) :
-    U sig r s := ⟨i, .intro i children, args⟩
+    U sig r s := ⟨i, .intro i children, cast (carrier_build sig r i children s).symm args⟩
+
+theorem decode_pack (i : I) (children : ∀ j, r j i → Acc r j) (s : S)
+    (args : Desc.Args (Pred r i (fun j h => build sig r j (children j h))) (predDecode r) (sig s)) :
+    decode sig r s (pack sig r i children s args) = Desc.eval (Pred r i _) (predDecode r) (sig s) args :=
+  decoder_cast (build_intro sig r i children) s args
 
 variable (wf : WellFounded r)
 
@@ -127,7 +165,7 @@ theorem decode_rollAt (children : ∀ i j, r j i → Acc r j) (i : I) (s : S)
     (args : Desc.Args (U sig r) (decode sig r) (sig s))
     (bound : Desc.All (U sig r) (decode sig r) (fun _ a => r a.stage i) (sig s) args) :
     decode sig r s (rollAt sig r wf children i s args bound) = Desc.eval (U sig r) (decode sig r) (sig s) args :=
-  eval_lowerArgs sig r wf (sig s) args bound
+  (decoder_cast (build_intro sig r i (children i)) s _).trans (eval_lowerArgs sig r wf (sig s) args bound)
 
 end Stage
 

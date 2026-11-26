@@ -37,7 +37,8 @@ noncomputable def _exposeFamily {i : I} (h : Acc r i) (s : S)
 
 noncomputable def _exposeArgs {i : I} (h : Acc r i) (s : S)
     (x : carrier (build sig r i (_expandAccess r h)) s) :
-    Desc.Args (Pred r i (fun j p => build sig r j (Acc.inv h p))) (predDecode r) (sig s) := x
+    Desc.Args (Pred r i (fun j p => build sig r j (Acc.inv h p))) (predDecode r) (sig s) :=
+  cast (carrier_build sig r i (fun _ p => Acc.inv h p) s) x
 
 /-- `Desc.map` at `raise`, without a transport: `decode` of a raised value is
 `predDecode` of it definitionally.  See `lowerArgs`. -/
@@ -72,12 +73,20 @@ private theorem exposedDecode_eq {i : I} (h : Acc r i) (s : S)
 
 theorem decode_view (s : S) (a : U sig r s) :
     Desc.eval (U sig r) (decode sig r) (sig s) (view sig r s a) = decode sig r s a :=
-  (eval_raiseArgs sig r (sig s) _).trans
-    (exposedDecode_eq sig r (getAcc sig r a) s a.code)
+  by
+    unfold view
+    rw [eval_raiseArgs]
+    show _ = decoder (build sig r a.stage (_expandAccess r (getAcc sig r a))) s
+      (_exposeFamily sig r (getAcc sig r a) s a.code)
+    rw [decoder_cast' (build_intro sig r a.stage (fun _ p => Acc.inv (getAcc sig r a) p))]
+    rfl
 
 theorem view_pack (i : I) (children : ∀ j, r j i → Acc r j) (s : S)
     (args : Desc.Args (Pred r i (fun j h => build sig r j (children j h))) (predDecode r) (sig s)) :
-    view sig r s (pack sig r i children s args) = raiseArgs sig r (sig s) args := rfl
+    view sig r s (pack sig r i children s args) = raiseArgs sig r (sig s) args := by
+  unfold view _exposeArgs _exposeFamily pack
+  rw [cast_cast]
+  rfl
 
 /-- A dependent induction step with access to every earlier-stage recursive result. -/
 def Step (C : (s : S) → U sig r s → Sort w) :=
@@ -89,8 +98,10 @@ def Step (C : (s : S) → U sig r s → Sort w) :=
 noncomputable def _inductionAt {C : (s : S) → U sig r s → Sort w}
     (step : Step sig r C) (i : I) (h : Acc r i) :
     (s : S) → (x : carrier (build sig r i h) s) → C s ⟨i, h, x⟩ :=
-  @Acc.rec I r (fun i h => (s : S) → (x : carrier (build sig r i h) s) → C s ⟨i, h, x⟩)
-    (fun i children ih s args => step i children s args (fun t p => ih p.stage p.lower t p.code)) i h
+  @Acc.rec' I r (fun i h => (s : S) → (x : carrier (build sig r i h) s) → C s ⟨i, h, x⟩)
+    (fun i children ih s x => castRec (carrier_build sig r i children s)
+      (M := fun x => C s ⟨i, .intro i children, x⟩)
+      (fun args => step i children s args (fun t p => ih p.stage p.lower t p.code)) x) i h
 
 noncomputable def induction {C : (s : S) → U sig r s → Sort w}
     (step : Step sig r C) (s : S) (a : U sig r s) : C s a :=
@@ -100,7 +111,10 @@ theorem induction_pack {C : (s : S) → U sig r s → Sort w} (step : Step sig r
     (i : I) (children : ∀ j, r j i → Acc r j) (s : S)
     (args : Desc.Args (Pred r i (fun j h => build sig r j (children j h))) (predDecode r) (sig s)) :
     induction sig r step s (pack sig r i children s args) =
-      step i children s args (fun t p => induction sig r step t (raise sig r t p)) := rfl
+      step i children s args (fun t p => induction sig r step t (raise sig r t p)) := by
+  unfold induction _inductionAt
+  rw [Acc.rec'_eq]
+  exact castRec_cast _ _ _
 
 /-! ### Recursion along the actual children
 
@@ -124,20 +138,32 @@ def StepW (C : (s : S) → U sig r s → Sort w) :=
     (args : Desc.Args (Pred r i (fun j h => build sig r j (children j h))) (predDecode r) (sig s)),
     Desc.IH C (sig s) (raiseArgs sig r (sig s) args) → C s (pack sig r i children s args)
 
-noncomputable def inductionW {C : (s : S) → U sig r s → Sort w} (step : StepW sig r C)
-    (s : S) (a : U sig r s) (w : Wf sig r s a) : C s a :=
-  @Wf.rec S D sig I r (fun s a _ => C s a)
-    (fun s a _ ih => step a.stage (fun _ p => Acc.inv (getAcc sig r a) p) s
-      (_exposeArgs sig r (getAcc sig r a) s (_exposeFamily sig r (getAcc sig r a) s a.code))
-      (Desc.ihOf C (sig s) (view sig r s a) ih)) s a w
+/-- A value at every child of a raised layer, from one at every raised predecessor. -/
+noncomputable def allRaiseS {i : I} {children : ∀ j, r j i → Acc r j} {s : S} (P : (s : S) → U sig r s → Sort w)
+    (ih : ∀ t (p : Pred r i (fun j h => build sig r j (children j h)) t), P t (raise sig r t p)) :
+    (d : Desc D s) → (args : Desc.Args (Pred r i (fun j h => build sig r j (children j h))) (predDecode r) d) →
+    ∀ q : Desc.Pos d (raiseArgs sig r d args), P (Desc.Pos.sort d _ q) (Desc.Pos.child d _ q)
+  | .ret _, _, q => nomatch q
+  | .sigma _ next, ⟨a, rest⟩, q => allRaiseS P ih (next a) rest q
+  | .delta _ _ _, ⟨xs, _⟩, .inl a => ih _ (xs a)
+  | .delta _ _ next, ⟨_, rest⟩, .inr q => allRaiseS P ih (next _) rest q
 
-theorem inductionW_pack {C : (s : S) → U sig r s → Sort w} (step : StepW sig r C)
-    (i : I) (children : ∀ j, r j i → Acc r j) (s : S)
-    (args : Desc.Args (Pred r i (fun j h => build sig r j (children j h))) (predDecode r) (sig s))
-    (h : ∀ q : Desc.Pos (sig s) (raiseArgs sig r (sig s) args),
-      Wf sig r (Desc.Pos.sort (sig s) _ q) (Desc.Pos.child (sig s) _ q)) :
-    inductionW sig r step s (pack sig r i children s args) (.mk s _ h) =
-      step i children s args (Desc.ihOf C (sig s) _ fun q => inductionW sig r step _ _ (h q)) := rfl
+theorem allRaiseS_eq {i : I} {children : ∀ j, r j i → Acc r j} {s : S} (P : (s : S) → U sig r s → Sort w)
+    (F : ∀ t a, P t a) :
+    (d : Desc D s) → (args : Desc.Args (Pred r i (fun j h => build sig r j (children j h))) (predDecode r) d) →
+    ∀ q, allRaiseS sig r P (fun t p => F t (raise sig r t p)) d args q = F _ (Desc.Pos.child d _ q)
+  | .ret _, _, q => nomatch q
+  | .sigma _ next, ⟨a, rest⟩, q => allRaiseS_eq P F (next a) rest q
+  | .delta _ _ _, ⟨xs, _⟩, .inl a => rfl
+  | .delta _ _ next, ⟨_, rest⟩, .inr q => allRaiseS_eq P F (next _) rest q
+
+/-- Recursion at the actual children.  `Wf` is a recursive predicate, so since the kernel
+renovation (lean4#13851) it does not eliminate into data: this is `induction`, and `w` is
+not looked at. -/
+noncomputable def inductionW {C : (s : S) → U sig r s → Sort w} (step : StepW sig r C)
+    (s : S) (a : U sig r s) (_w : Wf sig r s a) : C s a :=
+  induction sig r (C := C)
+    (fun i ch s args ih => step i ch s args (Desc.ihOf C (sig s) _ (allRaiseS sig r C ih (sig s) args))) s a
 
 /-- Every raised child is well-founded, when every raised predecessor is. -/
 theorem allRaise {i : I} {children : ∀ j, r j i → Acc r j} {s : S} (P : (s : S) → U sig r s → Prop)
@@ -159,6 +185,19 @@ accessibility of its stage, so it does not reduce at a closed value: it
 stands in at children the recursion never visits. -/
 theorem wfAll (s : S) (a : U sig r s) : Wf sig r s a :=
   induction sig r (C := fun s a => Wf sig r s a)
-    (fun _ _ s args ih => .mk s _ (allRaise sig r (Wf sig r) ih (sig s) args)) s a
+    (fun _ _ s args ih => .mk s _ (by rw [view_pack]; exact allRaise sig r (Wf sig r) ih (sig s) args)) s a
+
+theorem inductionW_pack {C : (s : S) → U sig r s → Sort w} (step : StepW sig r C)
+    (i : I) (children : ∀ j, r j i → Acc r j) (s : S)
+    (args : Desc.Args (Pred r i (fun j h => build sig r j (children j h))) (predDecode r) (sig s))
+    (w : Wf sig r s (pack sig r i children s args)) :
+    inductionW sig r step s (pack sig r i children s args) w =
+      step i children s args (Desc.ihOf C (sig s) _ fun q => inductionW sig r step _ _ (wfAll sig r _ _)) := by
+  unfold inductionW
+  refine (induction_pack sig r _ i children s args).trans ?_
+  congr 1
+  refine congrArg (Desc.ihOf C (sig s) _) ?_
+  funext q
+  exact allRaiseS_eq sig r C (fun t a => induction sig r _ t a) (sig s) args q
 
 end IR.Stage
