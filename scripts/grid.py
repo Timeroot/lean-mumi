@@ -18,47 +18,54 @@ AXES = {
     "eq": ["no", "eq"],
     "param": ["no", "param"],
     "bind": ["written", "auto"],
+    # a second data member: mutual with `M`, or a universe up holding a type
+    "sib": ["none", "mutual", "big"],
+    # a field at a decoder's value
+    "dfield": ["no", "dfield"],
+    "derive": ["no", "inhabited"],
 }
 KEYS = list(AXES)
 
 # the options a block's `mumi_spec` has, by its name; "SKIP: reason" leaves it out
 MARKS = {
-    "upper_o_optlist_field_eq_param_written":
+    "upper_ctor_list_free_eq_param_written_mutual_inhabited":
         "(simp := [M.rec_node, M.casesOn_node]) (xfail := [axioms])",
-    "o_carrier_list_o_eq_auto":
-        "(simp := [M.rec_node, M.casesOn_node])",
-    "upper_carrier_fun_field_auto":
+    "o_carrier_fun_beside_eq_written_big_inhabited":
         "(xfail := [axioms])",
-    "o_ctor_fun_free_eq_param_written":
-        "(xfail := [axioms])",
-    "o_nat_optlist_beside_auto":
-        "(simp := [M.rec_node, M.casesOn_node])",
-    "lower_o_list_o_param_written":
-        "(simp := [M.rec_node, M.casesOn_node])",
-    "upper_carrier_prod_beside_eq_param_written":
-        "(xfail := [axioms])",
-    "upper_nat_o_o_eq_param_written":
-        "(xfail := [axioms])",
-    "upper_ctor_list_field_param_auto":
+    "lower_o_optlist_free_param_written_big_dfield_inhabited":
+        "(rejects)",
+    "upper_carrier_list_o_eq_param_auto_o_dfield":
         "(simp := [M.rec_node, M.casesOn_node]) (xfail := [axioms])",
-    "lower_ctor_optlist_o_param_auto":
-        "(simp := [M.rec_node, M.casesOn_node])",
-    "upper_o_fun_free_eq_written":
+    "upper_o_o_field_eq_written_mutual_inhabited":
         "(xfail := [axioms])",
-    "lower_carrier_optlist_free_eq_auto":
-        "(simp := [M.rec_node, M.casesOn_node])",
-    "o_nat_list_beside_param_written":
-        "(simp := [M.rec_node, M.casesOn_node])",
-    "upper_carrier_list_free_param_auto":
+    "lower_nat_list_o_auto_big_inhabited":
+        "(rejects)",
+    "upper_nat_optlist_beside_eq_param_auto_mutual_dfield":
         "(simp := [M.rec_node, M.casesOn_node]) (xfail := [axioms])",
-    "upper_carrier_fun_beside_eq_auto":
+    "upper_ctor_prod_field_auto_big_dfield_inhabited":
+        "(rejects)",
+    "lower_carrier_optlist_field_param_written_mutual_dfield_inhabited":
+        "(simp := [M.rec_node, M.casesOn_node])",
+    "upper_carrier_prod_free_param_auto_big":
         "(xfail := [axioms])",
+    "o_o_list_beside_eq_written_mutual_inhabited":
+        "(simp := [M.rec_node, M.rec_2_cons, M.casesOn_node])",
+    "upper_nat_fun_free_eq_auto_mutual_dfield_inhabited":
+        "(xfail := [axioms])",
+    "lower_o_prod_o_eq_written_big":
+        "(rejects)",
+    "upper_ctor_fun_field_eq_written_big_dfield":
+        "(xfail := [types, sizeOf, rec, recOn, casesOn, axioms])",
+    "upper_carrier_list_field_param_auto_big_dfield_inhabited":
+        "(rejects)",
+    "upper_ctor_optlist_o_eq_param_written_big_dfield":
+        "(rejects)",
 }
 
 
 def sensible(c):
     # binders can only be left out where there is an index to bind
-    return not (c["index"] == "none" and c["bind"] == "auto")
+    return not (c["index"] == "none" and c["bind"] == "auto") and not (c["dfield"] == "dfield" and c["mode"] == "none")
 
 
 def cover(t):
@@ -111,9 +118,16 @@ def block(c):
     if c["prop"] == "field":
         fields += f" (p : {pr('x')})"
         fpat += " p"
+    el0 = lambda x: f"El{a} {i + ' ' if i else ''}{x}"
+    if c["dfield"] == "dfield":
+        fields += f" (e : {el0('x')})"
+        fpat += " e"
+    if c["sib"] == "mutual":
+        fields += f" (s : N{a})"
+        fpat += " s"
     el = lambda x: f"El{a} {i + ' ' if i else ''}{x}"
     elr = lambda x: f"El{a} {iarg}{x}"
-    out = ["mutual"] if (dec or idx in ("carrier", "ctor") or c["prop"] != "none") else []
+    out = ["mutual"] if (dec or idx in ("carrier", "ctor") or c["prop"] != "none" or c["sib"] != "none") else []
     if idx in ("carrier", "ctor"):
         out += [f"inductive Ctx{p} : {u} where", f"  | nil : Ctx{a}",
                 f"  | ext (c : Ctx{a}) (x : M{a} c) : Ctx{a}"]
@@ -142,6 +156,13 @@ def block(c):
         cs.append(f"  | pi{bnd} (x : {at(i)}) (f : {el('x')} → {at(i)}) : {at(i)}")
         dcs.append((f".pi{pat} x f", f"(z : {elr('x')}) → {elr('(f z)')}"))
     out += cs
+    if c["derive"] == "inhabited" and idx == "none":
+        out.append("  deriving Inhabited")
+    if c["sib"] == "mutual":
+        out += [f"inductive N{p} : {u} where", f"  | stop : N{a}", f"  | go (m : M{a}{' 0' if idx == 'nat' else (' .nil' if idx in ('carrier','ctor') else '')}) (k : N{a}) : N{a}"]
+    elif c["sib"] == "big":
+        uu = "Type (u + 1)" if par else "Type 1"
+        out += [f"inductive N{p} : {uu} where", f"  | stop : N{a}", f"  | hold (T : {u}) (t : T) (m : M{a}{' 0' if idx == 'nat' else (' .nil' if idx in ('carrier','ctor') else '')}) : N{a}"]
     if c["prop"] != "none":
         out.append(f"inductive P{p} : {'(' + i + ' : ' + arrow[:-3].strip() + ') → ' if i else ''}{at(i)} → Prop where")
         b0 = {"": "", "n": "", "c": bnd}[i]

@@ -846,7 +846,8 @@ run the eliminators on a value of each constructor the harness finds; where it
 finds none, `(inhabited := [t, …])` gives it values to use instead.
 
 `MumiTests/Grid.lean` is written by `scripts/grid.py`: blocks in which every two of the
-features it lists (mode, index, nesting, proposition, equation, parameter, binders) are
+features it lists (mode, index, nesting, proposition, equation, parameter, binders, a
+second carrier mutual or a universe up, a field at a decoder's value, `deriving`) are
 together at least once, each marked with what it fails. `python scripts/grid.py 3 OUT`
 writes every three.
 

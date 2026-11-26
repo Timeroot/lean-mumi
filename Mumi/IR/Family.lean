@@ -7060,6 +7060,14 @@ where
       try
         elaborateRead (← Family.promoteParams (← Family.normalizeSorts dn.elems))
         Family.emitNestedPublic dn
+      catch e =>
+        -- carriers at several universes are declared apart, and what is generated over the
+        -- nesting is not yet stated over that
+        let datas ← (elems.filter (·[1].isOfKind ``Parser.Command.«inductive»)).filterM fun e => return !(← isPropInductive e)
+        let levels ← datas.mapM levelOf
+        if levels.any (· != levels.getD 0 "") then
+          throwError "IR prototype does not yet take a nested occurrence in a block whose carriers are in several universes"
+        throw e
       finally Family.nestedPrefix.set ""
       return
   let isInductive (e : Syntax) := e[1].isOfKind ``Parser.Command.«inductive»
