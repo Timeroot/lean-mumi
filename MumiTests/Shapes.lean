@@ -529,7 +529,7 @@ trace: [Mumi.indind] no course-of-values recursion for `MumiTests.Shapes.Stray.R
     argument has type
       PUnit
     but function has type
-      @R._sub.below motive (R.mk x) → motive (R.mk x)
+      R._sub.below (R.mk x) → motive (R.mk x)
 -/
 #guard_msgs in
 set_option trace.Mumi.indind true in

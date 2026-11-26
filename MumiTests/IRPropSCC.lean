@@ -268,7 +268,7 @@ theorem Ok.t (h : Ok) : True := by cases h with | yes t h => trivial | base => t
 
 -- the documentation goes onto the public declarations
 open Lean Elab Command in
-/-- info: (some "codes over `α` ", some "decoding ") -/
+/-- info: (some "codes over `α`", some "decoding") -/
 #guard_msgs in
 #eval show CommandElabM _ from do
   return (← findDocString? (← getEnv) ``Several.U, ← findDocString? (← getEnv) ``Several.El)

@@ -15,7 +15,7 @@ git = "https://github.com/Timeroot/lean-mumi"
 rev = "main"
 ```
 
-Built against `leanprover/lean4:v4.33.1`.
+Built against `leanprover/lean4:v4.36.0`.
 
 ## Members in different universes
 
