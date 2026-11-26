@@ -378,4 +378,28 @@ def size : (c : Ctx) → Ty c → Nat
 example (c) (a b : Ty c) : size c (.arr c a b) = size c b + (size c a + 1) := by rw [size]
 end Plain
 
+/-! A nesting at a carrier, a constructor at a constructor of another, and a proposition beside:
+read through the encoding with the proofs in one `mutual`, whose view a `match` must not unfold. -/
+
+namespace NestedAtCtor
+mumi_spec (simp := [M.rec_node, M.casesOn_node, Ctx.rec_1_cons])
+mutual
+inductive Ctx : Type where
+  | nil : Ctx
+  | ext (c : Ctx) (x : M c) : Ctx
+inductive M : Ctx → Type where
+  | base : M c
+  | node (x y : M c) (ns : List (M c)) : M c
+  | wk (x y : M c) : M (.ext c x)
+inductive P : (c : Ctx) → M c → Prop where
+  | base : P c .base
+  | again (c : Ctx) (x : M c) (p : P c x) : P c x
+end
+def f (c : Ctx) (t : M c) : Nat := match t with
+  | .base => 0
+  | .node x y _ => f _ y + (f _ x + 1)
+  | .wk _ y => f _ y + 1
+example (c) (x y : M c) : f _ (.wk x y) = f _ y + 1 := by rw [f]
+end NestedAtCtor
+
 end MumiTests.IRMatchIndexed

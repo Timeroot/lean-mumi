@@ -1357,20 +1357,25 @@ def addViewRulesByRfl (mem : Name) (ctors : Array Name) : MetaM Unit := do
 block's recursor, which is an encoding's; so does a `match` on an indexed member compare indices,
 by unfolding the view, where `X.ctorIdx` is kept from that (`addCtorIdxByCases`) or a constructor is
 over a nesting.  Both are sealed where rules say what they compute to. -/
-def sealOverRec (numParams : Nat) (members : Array (Name × Array Name)) : MetaM Unit := do
+def sealOverRec (numParams : Nat) (members : Array (Name × Array Name)) (measure := true) : MetaM Unit := do
+  -- at a constructor over a nesting the view and the measure are the constructor's by their rules
+  -- alone: unfolding them does not come to that, and takes long not to; and the block's other
+  -- members' recursions are over the same encoding
+  let env0 ← getEnv
+  let isOver (ctors : Array Name) : Bool :=
+    ctors.any fun c => env0.contains (c.getPrefix ++ Name.mkSimple ("_nested_" ++ c.getString!))
+  let blockOver := members.any fun (_, cs) => isOver cs
   for (mem, ctors) in members do
     let ruled (n : Name) (rule : Name → Name) : MetaM Bool := do
       let env ← getEnv
       return env.contains n && ctors.all fun c => env.contains (rule c)
-    if ← ruled (mem ++ `_sizeOf_inst) fun c => c ++ `sizeOf_spec then
+    let env ← getEnv
+    let overNesting := isOver ctors
+    if ← pure (measure || blockOver) <&&> ruled (mem ++ `_sizeOf_inst) fun c => c ++ `sizeOf_spec then
       setIrreducibleAttribute (mem ++ `_sizeOf_inst)
     if (← getConstInfo mem).type.getNumHeadForalls == numParams then continue
     let idx := mem ++ `ctorIdx
-    let env ← getEnv
     let kept ← if env.contains idx then pure ((← getReducibilityStatus idx) == .irreducible) else pure false
-    -- at a constructor over a nesting the view is the constructor's by its rule alone: unfolding it
-    -- does not come to that, and takes long not to
-    let overNesting := ctors.any fun c => env.contains (c.getPrefix ++ Name.mkSimple ("_nested_" ++ c.getString!))
     unless kept || overNesting do continue
     if ← ruled (viewFnName mem) fun c => Name.mkStr mem s!"view_{c.getString!}" then
       setIrreducibleAttribute (viewFnName mem)
@@ -1434,6 +1439,8 @@ def addMeasures (numParams : Nat) (members : Array (Name × Array Name)) : TermE
     for c in ctors do
       discard <| attempt? `Mumi.view m!"no `sizeOf` lemma for `{c}`" <|
         addSizeOfSpec numParams lps mem c
+  -- a measure a closed recursion is to compute by under `unseal`, which the view is not
+  sealOverRec numParams members (measure := false)
 
 /--
 Give every member encoded as a subtype a view, and the declarations an `inductive` answers

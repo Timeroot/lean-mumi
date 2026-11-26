@@ -2250,6 +2250,85 @@ private partial def outOfLets : Expr → Expr
   | .mdata _ e => outOfLets e
   | e => e
 
+/-- The equations of a definition that is a case split on one argument by a member's own case split,
+`X.casesOn`, a definition with a rule at each constructor (`X.casesOn_c`): the right-hand side at a
+constructor is the split at it by its rule, then the casts the `cases` left at `rfl`. -/
+private def byCaseRules (unfoldC : Expr) (xs : Array Expr) (lhs body : Expr) (casesOn : Name) (ls : List Level) :
+    MetaM (Option (Array (Expr × Expr))) := do
+  let env ← getEnv
+  let ind := casesOn.getPrefix
+  let info ← getConstInfo casesOn
+  let names := info.type.getForallBinderNames
+  let some tAt := names.idxOf? `t | return none
+  let some mAt := names.findIdx? (·.toString.startsWith "motive") | return none
+  let arity := names.length
+  let shorts := names.drop (tAt + 1)
+  unless shorts.all fun c => env.contains (Name.mkStr ind s!"casesOn_{c}") do return none
+  let some major := body.getAppArgs[tAt]? | return none
+  unless major.isFVar && xs.contains major do return none
+  let others := xs.filter (· != major)
+  for o in others do
+    if (← inferType o).containsFVar major.fvarId! then return none
+  let majorTy ← inferType major
+  let lvls := majorTy.getAppFn.constLevels!
+  let ps := majorTy.getAppArgs.extract 0 mAt
+  -- the indices, where variables: a constructor concludes at what it concludes at, and they with it
+  let idxVars := (majorTy.getAppArgs.extract mAt majorTy.getAppNumArgs).filter fun i => i.isFVar && xs.contains i
+  unless idxVars.toList.eraseDups.length == idxVars.size do return none
+  let others := others.filter (!idxVars.contains ·)
+  let mut out : Array (Expr × Expr) := #[]
+  for short in shorts do
+    let c := ind ++ short
+    let ci ← getConstInfo c
+    let cty ← instantiateForall (ci.instantiateTypeLevelParams lvls) ps
+    let (ms, _, res) ← forallMetaTelescope cty
+    -- an index that is a variable is what the constructor concludes at; any other is unified
+    let mine := majorTy.getAppArgs.extract mAt majorTy.getAppNumArgs
+    let theirs := res.getAppArgs.extract mAt res.getAppNumArgs
+    unless mine.size == theirs.size do continue
+    let mut fits := true
+    for x in mine, y in theirs do
+      unless idxVars.contains x do
+        unless ← withReducible (isDefEq x y) do fits := false
+    unless fits do continue
+    let names := cty.getForallBinderNames.toArray
+    let open_ := ms
+    let rec withOpen (k : Nat) (fs : Array Expr) : MetaM (Expr × Expr) := do
+      if h : k < open_.size then
+        if ← open_[k].mvarId!.isAssigned then return ← withOpen (k + 1) fs
+        let ty ← instantiateMVars (← inferType open_[k])
+        withLocalDeclD (names.getD k `x) ty fun y => do
+          open_[k].mvarId!.assign y
+          withOpen (k + 1) (fs.push y)
+      else
+        let app ← instantiateMVars (mkAppN (mkAppN (mkConst c lvls) ps) ms)
+        let ivs ← (idxVars.map fun x => theirs[(mine.idxOf? x).getD 0]!).mapM (instantiateMVars ·)
+        let at_ (e : Expr) : Expr := (e.replaceFVars idxVars ivs).replaceFVar major app
+        let lhs' := at_ lhs
+        let here := at_ body
+        -- the split at the constructor, by its rule, and what it is applied to after it
+        let head := mkAppN here.getAppFn (here.getAppArgs.extract 0 arity)
+        let rule ← mkConstWithFreshMVarLevels (Name.mkStr ind s!"casesOn_{short}")
+        let (rs, _, rty) ← forallMetaTelescope (← inferType rule)
+        let some (_, rl, rr) := rty.eq? | throwError "`{rule}` is no equation"
+        unless ← isDefEq rl head do throwError "`{rule}` is not at{indentExpr head}"
+        let mut h ← instantiateMVars (mkAppN rule rs)
+        let mut now ← instantiateMVars rr
+        for a in here.getAppArgs.extract arity here.getAppNumArgs do
+          h ← mkCongrFun h a
+          now := mkApp now a
+        let rhs ← zetaReduce (← reduceSplits now.headBeta)
+        let stmt ← mkEq lhs' rhs
+        let all := others ++ fs
+        let unfolded ← mkEqTrans (mkAppN unfoldC (xs.map at_)) h
+        let value ← instantiateMVars (mkApp2 (mkConst ``id [0]) stmt unfolded)
+        let stmt ← instantiateMVars stmt
+        if stmt.hasMVar || value.hasMVar then throwError "the equation at `{c}` leaves holes"
+        return (← mkForallFVars all stmt, ← mkLambdaFVars all value)
+      termination_by open_.size - k
+    out := out.push (← withOpen 0 #[])
+  return some out
+
 /--
 The equations of a recursive definition that is a case split on one argument, one to a
 constructor that argument's type can be at.  A `match` where an index is a constructor of an
@@ -2264,14 +2343,19 @@ private def splitEqns (declName : Name) (info : DefinitionVal) : MetaM (Option (
   let atEncoded := (info.type.find? fun x => match x with
     | .const (.str mem s) _ => env.contains (Name.mkStr mem s!"ctorIdx_{s}")
     | _ => false).isSome
-  unless atEncoded do return none
+  -- or over a member whose case split is a definition, which a `match` may be compiled to
+  let byOwnCases := info.type.getUsedConstants.any fun m =>
+    (viewedMembers env).contains m && env.contains (m ++ `casesOn) && !isCasesOnRecursor env (m ++ `casesOn)
+  unless atEncoded || byOwnCases do return none
   let target ← Lean.Elab.Eqns.unfoldThmType declName
   let stated? ← forallTelescope target fun xs eq => do
     let some (_, lhs, body) := eq.eq? | return none
     let body := outOfLets body
     let .const casesOn ls := body.getAppFn | return none
     let .str ind "casesOn" := casesOn | return none
-    unless isCasesOnRecursor (← getEnv) casesOn do return none
+    unless isCasesOnRecursor (← getEnv) casesOn do
+      let some unfold ← getUnfoldEqnFor? declName (nonRec := true) | return none
+      return ← byCaseRules (mkConst unfold (info.levelParams.map mkLevelParam)) xs lhs body casesOn ls
     let .inductInfo ii ← getConstInfo ind | return none
     let majorAt := ii.numParams + 1 + ii.numIndices
     let some scrutinee := body.getAppArgs[majorAt]? | return none
