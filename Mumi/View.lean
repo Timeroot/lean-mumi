@@ -1373,10 +1373,13 @@ def sealOverRec (numParams : Nat) (members : Array (Name × Array Name)) (measur
     let overNesting := isOver ctors
     if ← pure (measure || blockOver) <&&> ruled (mem ++ `_sizeOf_inst) fun c => c ++ `sizeOf_spec then
       setIrreducibleAttribute (mem ++ `_sizeOf_inst)
-    if (← getConstInfo mem).type.getNumHeadForalls == numParams then continue
+    -- at the written universe the view computes only through the stage engine, which Meta takes
+    -- long over, and the kernel is there for a closed term
+    let lower := (← getOptions).getBool `mumi.mahlo false
+    if !lower && (← getConstInfo mem).type.getNumHeadForalls == numParams then continue
     let idx := mem ++ `ctorIdx
     let kept ← if env.contains idx then pure ((← getReducibilityStatus idx) == .irreducible) else pure false
-    unless kept || overNesting do continue
+    unless kept || overNesting || lower do continue
     if ← ruled (viewFnName mem) fun c => Name.mkStr mem s!"view_{c.getString!}" then
       setIrreducibleAttribute (viewFnName mem)
 
