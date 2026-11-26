@@ -151,7 +151,7 @@ end o_nat_prod_field_param_written_mutual
 namespace lower_o_optlist_free_param_written_big_dfield_inhabited
 set_option mumi.mahlo true
 set_option maxRecDepth 8000
-mumi_spec (rejects)
+mumi_spec (simp := [M.rec_node, M.casesOn_node])
 mutual
 inductive M (α : Type u) : Type u where
   | leaf (i : α) : M α
@@ -234,7 +234,7 @@ end upper_o_o_field_eq_written_mutual_inhabited
 namespace lower_nat_list_o_auto_big_inhabited
 set_option mumi.mahlo true
 set_option maxRecDepth 8000
-mumi_spec (rejects)
+mumi_spec (simp := [M.rec_node, M.casesOn_node])
 mutual
 inductive M : Nat → Type where
   | base : M 0
@@ -275,7 +275,7 @@ end upper_nat_optlist_beside_eq_param_auto_mutual_dfield
 
 namespace upper_ctor_prod_field_auto_big_dfield_inhabited
 set_option mumi.mahlo false
-mumi_spec (rejects)
+mumi_spec (xfail := [axioms])
 mutual
 inductive Ctx : Type where
   | nil : Ctx
@@ -459,7 +459,7 @@ end upper_nat_o_o_param_auto_o_inhabited
 namespace lower_o_prod_o_eq_written_big
 set_option mumi.mahlo true
 set_option maxRecDepth 8000
-mumi_spec (rejects)
+mumi_spec
 mutual
 inductive M : Type where
   | base : M
@@ -503,7 +503,7 @@ end upper_ctor_fun_field_eq_written_big_dfield
 
 namespace upper_carrier_list_field_param_auto_big_dfield_inhabited
 set_option mumi.mahlo false
-mumi_spec (rejects)
+mumi_spec (simp := [M.rec_node, M.casesOn_node]) (xfail := [axioms])
 mutual
 inductive Ctx (α : Type u) : Type u where
   | nil : Ctx α
@@ -529,7 +529,7 @@ end upper_carrier_list_field_param_auto_big_dfield_inhabited
 
 namespace upper_ctor_optlist_o_eq_param_written_big_dfield
 set_option mumi.mahlo false
-mumi_spec (rejects)
+mumi_spec (simp := [M.rec_node, M.casesOn_node]) (xfail := [axioms])
 mutual
 inductive Ctx (α : Type u) : Type u where
   | nil : Ctx α

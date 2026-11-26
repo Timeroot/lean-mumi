@@ -32,18 +32,12 @@ MARKS = {
         "(simp := [M.rec_node, M.casesOn_node]) (xfail := [axioms])",
     "o_carrier_fun_beside_eq_written_big_inhabited":
         "(xfail := [axioms])",
-    "lower_o_optlist_free_param_written_big_dfield_inhabited":
-        "(rejects)",
     "upper_carrier_list_o_eq_param_auto_o_dfield":
         "(simp := [M.rec_node, M.casesOn_node]) (xfail := [axioms])",
     "upper_o_o_field_eq_written_mutual_inhabited":
         "(xfail := [axioms])",
-    "lower_nat_list_o_auto_big_inhabited":
-        "(rejects)",
     "upper_nat_optlist_beside_eq_param_auto_mutual_dfield":
         "(simp := [M.rec_node, M.casesOn_node]) (xfail := [axioms])",
-    "upper_ctor_prod_field_auto_big_dfield_inhabited":
-        "(rejects)",
     "lower_carrier_optlist_field_param_written_mutual_dfield_inhabited":
         "(simp := [M.rec_node, M.casesOn_node])",
     "upper_carrier_prod_free_param_auto_big":
@@ -52,14 +46,18 @@ MARKS = {
         "(simp := [M.rec_node, M.rec_2_cons, M.casesOn_node])",
     "upper_nat_fun_free_eq_auto_mutual_dfield_inhabited":
         "(xfail := [axioms])",
-    "lower_o_prod_o_eq_written_big":
-        "(rejects)",
     "upper_ctor_fun_field_eq_written_big_dfield":
         "(xfail := [types, sizeOf, rec, recOn, casesOn, axioms])",
+    "lower_o_optlist_free_param_written_big_dfield_inhabited":
+        "(simp := [M.rec_node, M.casesOn_node])",
+    "lower_nat_list_o_auto_big_inhabited":
+        "(simp := [M.rec_node, M.casesOn_node])",
+    "upper_ctor_prod_field_auto_big_dfield_inhabited":
+        "(xfail := [axioms])",
     "upper_carrier_list_field_param_auto_big_dfield_inhabited":
-        "(rejects)",
+        "(simp := [M.rec_node, M.casesOn_node]) (xfail := [axioms])",
     "upper_ctor_optlist_o_eq_param_written_big_dfield":
-        "(rejects)",
+        "(simp := [M.rec_node, M.casesOn_node]) (xfail := [axioms])",
 }
 
 

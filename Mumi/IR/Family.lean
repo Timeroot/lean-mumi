@@ -4753,6 +4753,21 @@ def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
       for x in bs ++ tail do locals := locals.push (x.name, x.type)
   locals := locals.filter fun (x, _) => !paramNames.contains x && !(x.toString.startsWith "_ir_")
   let localNames := locals.map (·.1)
+  -- what is bound at a place: a name bound again further in is that one there
+  let keep (ls : Array (Name × Syntax)) := ls.filter fun (x, _) => !paramNames.contains x && !(x.toString.startsWith "_ir_")
+  let within (inner outer : Array (Name × Syntax)) := inner ++ outer.filter fun (x, _) => !inner.any (·.1 == x)
+  let indexLocals (d : Syntax) : CommandElabM (Array (Name × Syntax)) := do
+    let (_, ty) ← signature d[2]
+    let (idx, _) ← telescope ty
+    return keep (idx.map fun x => (x.name, x.type))
+  let ctorLocals (c : Syntax) : CommandElabM (Array (Name × Syntax)) := do
+    let (bs, result) ← signature c[4]
+    let (tail, _) ← telescope result bs.size
+    return keep ((bs ++ tail).map fun x => (x.name, x.type))
+  let defLocals (d : Syntax) : CommandElabM (Array (Name × Syntax)) := do
+    let (bs, ty) ← signature d[2]
+    let (tail, _) ← telescope ty
+    return keep ((bs ++ tail).map fun x => (x.name, x.type))
   -- the constructors with a nested field, and the decoders over a nested application
   let mut ctors : Array (Name × Name) := #[]
   -- a `Prop` member indexed by a nested application, where a block has no decoders to read it
@@ -4770,7 +4785,7 @@ def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
     for k in [:idx.size] do
       if let some (ind, args, is) ← nestedApp? members idx[k]!.type paramNames localNames then
         -- the indices before it its nesting names, which its copy is indexed by
-        let named ← localsNamed members paramNames locals (args.flatMap identsOf)
+        let named ← localsNamed members paramNames (keep ((idx.extract 0 k).map fun x => (x.name, x.type))) (args.flatMap identsOf)
         let ip ← named.mapM fun (x, _) => do
           let some j := (idx.extract 0 k).findIdx? (·.name == x)
             | throwErrorAt idx[k]!.type "IR prototype does not yet take a carrier indexed by `{idx[k]!.type}`, a nested application naming `{x}`, which is no earlier index"
@@ -4835,7 +4850,18 @@ def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
           if ctors.contains (d[1][0].getId, c[3].getId) then c.setArg 3 (mkIdentFrom c[3] (hidden c[3].getId)) else c
         e.setArg 1 (d.setArg 4 (mkNullNode cs))
       else e
-    out := out.push (← replaceNested members ps first paramsText table locals e)
+    -- each part at the binders in scope there
+    let e ← if e[1].isOfKind ``Parser.Command.«inductive» then
+        let d := e[1]
+        let il ← indexLocals d
+        let sig ← replaceNested members ps first paramsText table il d[2]
+        let cs ← d[4].getArgs.mapM fun c => do
+          replaceNested members ps first paramsText table (within (← ctorLocals c) il) c
+        pure (e.setArg 1 ((d.setArg 2 sig).setArg 4 (mkNullNode cs)))
+      else if e[1].isOfKind ``Parser.Command.definition then
+        replaceNested members ps first paramsText table (← defLocals e[1]) e
+      else replaceNested members ps first paramsText table locals e
+    out := out.push e
   -- the decoders' patterns over a nested application
   let mut decoderNestings : Array (Name × Nat) := #[]
   for i in [:out.size] do
@@ -4881,7 +4907,7 @@ def denest (elems : Array Syntax) : CommandElabM (Option Denested) := do
       let mut binders := n.idx.map fun (x, t) => "(" ++ x.toString ++ " : " ++ t ++ ")"
       let idxNames := n.idx.map (·.1.toString)
       -- an index renamed apart from the original's fields is what it was, to the nestings in them
-      let locals' := locals ++ (← n.idx.mapM fun (x, t) => do return (x, ← parseTerm t))
+      let locals' ← n.idx.mapM fun (x, t) => do return (x, ← parseTerm t)
       for (fname, bi, fty) in fs do
         let fty ← replaceNested members ps first paramsText table locals' (← parseTerm fty)
         binders := binders.push (bracket bi (fname.toString ++ " : " ++ (← text fty)))
@@ -6023,6 +6049,36 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
   -- the recursion over the copies is over every data member; the public one is not over a copy
   -- met only in an index (`B : List A → Type`), which no field is of
   let full := dataMembers b
+  -- a carrier at a universe of its own is declared apart, with a recursion of its own: not one
+  -- the copies' recursion has a motive for.  One with a field of a copy is not taken
+  let nsHere ← getCurrNamespace
+  let inRec : Array Name ← match dn.nestings[0]? with
+    | none => pure #[]
+    | some n => do
+      let some ci := (← getEnv).find? (nsHere ++ n.copy ++ Name.mkSimple (b.elimPrefix ++ "rec")) | pure #[]
+      liftTermElabM <| Meta.forallTelescope ci.type fun xs _ => do
+        let mut out := #[]
+        for x in xs do
+          let d ← x.fvarId!.getDecl
+          unless d.userName.toString.startsWith "motive" do continue
+          let some c ← Meta.forallTelescope d.type fun ys _ => do
+              let some y := ys.back? | return none
+              return (← Meta.inferType y).getAppFn.constName?
+            | continue
+          out := out.push c
+        return out
+  let apart := if inRec.isEmpty then #[] else
+    full.filter fun k => (copyOf k).isNone && !inRec.contains (nsHere ++ b.members[k]!.name)
+  for k in apart do
+    for c in b.members[k]!.ctors do
+      for f in c.fields do
+        if let some (j, _) := f.target then
+          if (copyOf j).isSome then
+            throwError "IR prototype does not yet take a nested occurrence in a carrier at another universe than the one it is nested in"
+  let full := full.filter (!apart.contains ·)
+  -- such a one's case split is published with the others', and its recursion is joined to
+  -- theirs (`publishNestedJoint`); one Lean declared is published already
+  let apartHere ← apart.filterM fun k => return !(← getEnv).contains (nsHere ++ b.members[k]!.name ++ `casesOn)
   let reached : Array Nat := Id.run do
     let mut r : Array Nat := #[]
     let mut todo := full.filter (copyOf · |>.isNone)
@@ -6037,7 +6093,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
               todo := todo.push j
     return r
   let scope := full.filter fun k => (copyOf k).isNone || reached.contains k
-  let b := if scope.size == full.size then b else { b with recs := b.members.map fun _ => scope }
+  let b := if scope.size == (dataMembers b).size then b else { b with recs := b.members.map fun _ => scope }
   -- a data member held over a copy, as `B` over `A.nested_List_1`: its name, and each index at a
   -- nesting, its copy and that copy's index arguments
   let heldName (k : Nat) : Option Name := dn.heldProps.find? (hidden · == b.members[k]!.name)
@@ -6057,7 +6113,8 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
   let first := b.members[0]!.name.toString
   -- with a `Prop` member these are the recursion over the data, which the block's own is built
   -- out of (`publishNestedJoint`)
-  let hasProp := b.members.any (·.prop)
+  -- and so with a carrier apart, whose recursion is joined to the copies' there
+  let hasProp := b.members.any (·.prop) || !apartHere.isEmpty
   -- with equations, eliminators are under names of their own, to be read over `=`
   let eqs? ← equations.get
   if eqs?.isSome && !dn.heldProps.isEmpty then
@@ -6726,7 +6783,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     emitDef "@[elab_as_elim] " (recOf k ++ " " ++ common ++ " " ++ (← pubArity b k (implicit := true)) ++ " : (_ir_self : " ++ orig i ++ ") → " ++ app (motive b k) (idx ++ #["_ir_self"]) ++ "\n" ++
       String.intercalate "\n" cs.toList)
   -- `X.casesOn`, for each member written
-  for k in scope do
+  for k in scope ++ apartHere do
     if (copyOf k).isSome then continue
     let m := b.members[k]!
     let idx := pubIdxNames b k
@@ -7060,14 +7117,6 @@ where
       try
         elaborateRead (← Family.promoteParams (← Family.normalizeSorts dn.elems))
         Family.emitNestedPublic dn
-      catch e =>
-        -- carriers at several universes are declared apart, and what is generated over the
-        -- nesting is not yet stated over that
-        let datas ← (elems.filter (·[1].isOfKind ``Parser.Command.«inductive»)).filterM fun e => return !(← isPropInductive e)
-        let levels ← datas.mapM levelOf
-        if levels.any (· != levels.getD 0 "") then
-          throwError "IR prototype does not yet take a nested occurrence in a block whose carriers are in several universes"
-        throw e
       finally Family.nestedPrefix.set ""
       return
   let isInductive (e : Syntax) := e[1].isOfKind ``Parser.Command.«inductive»
@@ -7118,9 +7167,19 @@ where
   for (comp, _) in carrierGroups do
     if !(← (comp.filter isInductive).filterM isPropInductive).isEmpty then joint := false
   if joint then Family.jointMembers.set (some (#[], 0))
+  -- with a nesting, carriers at several universes: each is declared as the copies' are, under
+  -- the names the API over the originals is built out of
+  let levels := (groups.filter fun (comp, _) => comp.any isInductive).map (·.2) |>.filter (· != "")
+  let apart := !(← Family.nestedPrefix.get).isEmpty && levels.any (· != levels.getD 0 "")
   let collected ← try
       for (comp, _) in groups do
-        elaborateGroup comp joint
+        -- what an earlier group declared is the block's still, for the API over the nesting
+        let consts ← blockConsts.get
+        let elims ← elimUniverse.get
+        elaborateGroup comp joint apart
+        if apart then
+          blockConsts.modify fun s => consts.foldl (·.insert ·) s
+          elimUniverse.modify fun m => elims.foldl (fun m k v => if m.contains k then m else m.insert k v) m
       Family.jointMembers.get
     finally
       if joint then Family.jointMembers.set none
@@ -7133,11 +7192,11 @@ where
     let members := perm.map fun k =>
       { ms[k]! with scope := ms[k]!.scope.map fun j => (perm.idxOf? j).getD j }
     liftTermElabM <| Mumi.Displayed.publish { numParams := np, members, internal := "_ir_elim_" }
- elaborateGroup (comp : Array Syntax) (joint : Bool) : CommandElabM Unit := do
+ elaborateGroup (comp : Array Syntax) (joint : Bool) (apart : Bool := false) : CommandElabM Unit := do
     let isInductive (e : Syntax) := e[1].isOfKind ``Parser.Command.«inductive»
     let inductives := comp.filter isInductive
     let props ← inductives.filterM isPropInductive
-    let here := (← Family.carriersHere.get) && props.size != inductives.size && !inductives.isEmpty
+    let here := ((← Family.carriersHere.get) || apart) && props.size != inductives.size && !inductives.isEmpty
     if !here && (inductives.isEmpty || inductives.size == comp.size || props.size == inductives.size) then
       -- Lean's own: a block of definitions, or of inductives, with `mutual` taking several
       if h : comp.size = 1 then elabCommand comp[0]

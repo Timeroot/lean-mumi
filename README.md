@@ -910,8 +910,9 @@ several universes, which the encoding declares a component at a time, each with
 a recursion of its own (`MumiTests/IRUniverses.lean`). A `Prop` constructor taking
 a datum its conclusion does not name (`Ok.yes (t : T)`) goes through an induction
 over the data and the proofs at once. A carrier may occur nested (`List U`, `Vec U
-n`, under binders, beside a `Prop` member), with decoders over the nesting and the
-recursors stated over the original type.
+n`, under binders, beside a `Prop` member, beside a carrier at another universe), with
+decoders over the nesting and the recursors stated over the original type
+(`MumiTests/IRNestedApart.lean`).
 
 See [the frontend guide](Mumi/IR/README.md) for syntax, generated APIs, the exact
 supported fragment, and the reflection assumption. This is not an unrestricted
