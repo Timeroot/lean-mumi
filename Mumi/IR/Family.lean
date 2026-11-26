@@ -2215,7 +2215,7 @@ failing the block. -/
 private def emitEquation (b : Block) (name binders stmt : String) (nested := false) (via := "") : CommandElabM Unit := do
   unless b.lower do
     return ← emit ("@[simp] theorem " ++ name ++ " " ++ binders ++ " : " ++ stmt ++ " := rfl")
-  let text ← pinUniverses (if binders.trim.isEmpty then stmt else "∀ " ++ binders ++ ", " ++ stmt)
+  let text ← pinUniverses (if binders.trimAscii.toString.isEmpty then stmt else "∀ " ++ binders ++ ", " ++ stmt)
   unless mumi.ir.equations.get (← getOptions) do
     trace[Mumi.ir] "not tried, `mumi.ir.equations` is off:\n{name} : {text}"
     return

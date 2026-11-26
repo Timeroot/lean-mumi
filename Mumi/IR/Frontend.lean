@@ -156,7 +156,7 @@ def pinUniverses (s : String) : CommandElabM String := do
       while j < a.size && isId a[j]! do j := j + 1
       let tok := String.mk (a.extract i j).toList
       -- a trailing `.` belongs to what follows: `.{…}` already there, or a projection
-      let base := if tok.endsWith "." then tok.dropRight 1 else tok
+      let base := if tok.endsWith "." then (tok.dropEnd 1).toString else tok
       let pinned := tok.endsWith "." && j < a.size && a[j]! == '{'
       let mut res := tok
       -- an attribute names a declaration, bare
@@ -281,15 +281,15 @@ private def publish (s : String) (cmd : Syntax) : String := Id.run do
   let some val := findKind #[``Parser.Command.declValSimple, ``Parser.Command.declValEqns] cmd | return s
   let ty := if sig.isOfKind ``Parser.Command.declSig then sig[1] else sig[1][0]
   let (some sigStart, some colon, some valStart) := (sig.getPos?, ty.getPos?, val.getPos?) | return s
-  let binders := (String.Pos.Raw.extract s sigStart colon).trim
-  let type := (String.Pos.Raw.extract s colon valStart).trim.drop 1 |>.toString.trim
+  let binders := (String.Pos.Raw.extract s sigStart colon).trimAscii.toString
+  let type := (String.Pos.Raw.extract s colon valStart).trimAscii.toString.drop 1 |>.toString.trimAscii.toString
   unless internalBinders binders || internalBinders type do return s
   let pre := String.Pos.Raw.extract s 0 sigStart
   let value := String.Pos.Raw.extract s valStart s.rawEndPos
   let outer := (sig[0].getArgs.flatMap fun b => identsOf b[1]).map (·.toString)
   if binders.isEmpty then
     return pre ++ " : " ++ publicType type outer ++ " " ++ value
-  let body := if val.isOfKind ``Parser.Command.declValSimple then (value.trim.drop 2).toString else "fun\n" ++ value
+  let body := if val.isOfKind ``Parser.Command.declValSimple then (value.trimAscii.toString.drop 2).toString else "fun\n" ++ value
   return pre ++ " : ∀ " ++ publicType (binders ++ ", " ++ type) outer ++ " :=\n  fun " ++ binders ++ " =>\n  " ++ body
 
 /-- The universe names `s` writes: in `Sort l`, `Type l` and `c.{l, …}`. -/
