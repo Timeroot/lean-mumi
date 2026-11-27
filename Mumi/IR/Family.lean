@@ -2973,17 +2973,26 @@ private def emitRawCtors (b : Block) (g : Nat) : CommandElabM Unit := do
             values := values.push ("⟨⟨(fun _ir_position => " ++ app (cohVar f.name) (unpacked f.domain "_ir_position") ++ "), PUnit.unit⟩⟩")
         else values := values.push ("⟨⟨" ++ f.name.toString ++ ", PUnit.unit⟩⟩")
       emitDefL "" (rawName m ++ "." ++ c.name.toString ++ " " ++ ps ++ " " ++ join binders ++ " : " ++ rawAt b k ++ " := Mumi.IR.roll " ++ sigAt b g ++ " " ++ sortValue b k ++ " " ++ tuple (tagName m ++ "." ++ c.name.toString) values)
+      -- its view and decode, by equation: a stage is built by `Acc.rec'`, which since the kernel
+      -- renovation (lean4#13851) unfolds only so
+      let rolled := withParams b (rawName m ++ "." ++ c.name.toString) args
+      let view := rawName m ++ "." ++ c.name.toString ++ "_view"
+      let decode := rawName m ++ "." ++ c.name.toString ++ "_decode"
+      emitL ("theorem " ++ view ++ " " ++ ps ++ " " ++ join binders ++ " : Mumi.IR.view " ++ sigAt b g ++ " " ++ sortValue b k ++ " " ++ rolled ++ " = " ++ tuple (tagName m ++ "." ++ c.name.toString) values ++ " := Mumi.IR.view_roll _ _ _")
+      emitL ("theorem " ++ decode ++ " " ++ ps ++ " " ++ join binders ++ " : Mumi.IR.decode " ++ sigAt b g ++ " " ++ sortValue b k ++ " " ++ rolled ++ " = _root_.IR.Desc.eval (Mumi.IR.Raw " ++ sigAt b g ++ ") (Mumi.IR.decode " ++ sigAt b g ++ ") (" ++ sigAt b g ++ " " ++ sortValue b k ++ ") " ++ tuple (tagName m ++ "." ++ c.name.toString) values ++ " := Mumi.IR.decode_roll _ _ _")
       -- what the constructor's decode is at, stated once over its raw fields
       if indexed b k then
         let sIdx ← semIdx b src k c.lowerOf.result
-        emitL ("theorem " ++ aux m.name ("_" ++ c.name.toString ++ "_at") ++ " " ++ ps ++ " " ++ join binders ++ " : " ++ decAt b k (withParams b (rawName m ++ "." ++ c.name.toString) args) ++ "._ir_at = " ++ iMk b k sIdx ++ " := rfl")
+        emitL ("theorem " ++ aux m.name ("_" ++ c.name.toString ++ "_at") ++ " " ++ ps ++ " " ++ join binders ++ " : " ++ decAt b k rolled ++ "._ir_at = " ++ iMk b k sIdx ++ " := congrArg (fun _ir_d => _ir_d._ir_at) " ++ par (withParams b decode args))
       -- and what its decode is: its piece at the fields' semantics, which a
       -- constructor nested inside another in an index is rewritten by
       let sems := ((lowerFields b c).filter (!·.hiddenArg)).map fun f =>
         if f.target.isSome then ((src.findRev? (·.name == f.name)).map (·.sem)).getD f.name.toString else f.name.toString
       -- not `rfl` outright: `simp` would then rewrite by it definitionally,
-      -- which at a nested instance the kernel cannot follow
-      emitL ("theorem " ++ valLemma m c ++ " " ++ ps ++ " " ++ join binders ++ " : " ++ decAt b k (withParams b (rawName m ++ "." ++ c.name.toString) args) ++ "._ir_val = " ++ par (withParams b (pieceName m c) sems) ++ "._ir_val := Eq.trans rfl rfl")
+      -- which at a nested instance the kernel cannot follow.  At an indexed member the two
+      -- sides are at indices equal only by `_at`, and the statement is not made
+      unless indexed b k do
+        emitL ("theorem " ++ valLemma m c ++ " " ++ ps ++ " " ++ join binders ++ " : " ++ decAt b k rolled ++ "._ir_val = " ++ par (withParams b (pieceName m c) sems) ++ "._ir_val := Eq.trans (congrArg (fun _ir_d => _ir_d._ir_val) " ++ par (withParams b decode args) ++ ") rfl")
 
 /-- The certificates, one `Prop` family per member over the raw terms in one
 `mutual` of Lean's own: a data member's says of a raw term which constructor
@@ -3016,7 +3025,9 @@ private def emitGood (b : Block) : CommandElabM Unit := do
     let (arity, src) ← rawArity b k
     let names := rawArityNames b k
     let arity := arity.map fun x => "{" ++ ((x.toSubstring.drop 1).dropRight 1).toString ++ "}"
-    emitL ("theorem " ++ goodName m ++ ".coh " ++ ps ++ " " ++ join arity ++ " {_ir_a : " ++ rawAt b k ++ "} (_ir_h : " ++ withParams b (goodName m) (names ++ #["_ir_a"]) ++ ") {_ir_s : " ++ iAt b k ++ "} (_ir_hs : " ++ iOfArity b k src ++ " = _ir_s) : " ++ decAt b k "_ir_a" ++ "._ir_at = _ir_s := by\n  subst _ir_hs; cases _ir_h <;> rfl")
+    -- a constructor's index is its `_at` lemma's: a decode unfolds by equation
+    let atLemmas := String.intercalate ", " (m.ctors.toList.map fun c => aux m.name ("_" ++ c.name.toString ++ "_at"))
+    emitL ("theorem " ++ goodName m ++ ".coh " ++ ps ++ " " ++ join arity ++ " {_ir_a : " ++ rawAt b k ++ "} (_ir_h : " ++ withParams b (goodName m) (names ++ #["_ir_a"]) ++ ") {_ir_s : " ++ iAt b k ++ "} (_ir_hs : " ++ iOfArity b k src ++ " = _ir_s) : " ++ decAt b k "_ir_a" ++ "._ir_at = _ir_s := by\n  subst _ir_hs; cases _ir_h <;> (try simp only [" ++ atLemmas ++ "]) <;> rfl")
 
 /-- Each data member's raw values are well-founded along their children
 (`Mumi.IR.Wf`) where certified: by the certificates' recursor into `Prop`, a
@@ -3127,7 +3138,8 @@ private def emitLowerPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandE
             -- rewritten by the constructors' semantic rules, a layer at a time
             -- (leaving `rfl` to close what it comes to: `simp` would do so by `propext`,
             -- and `conv` asks the unifier about these terms, which it cannot answer)
-            let hs := if nested then "(by repeat' (first | with_reducible rfl | with_reducible exact HEq.rfl | simp only [-eq_self, " ++
+            -- in lower mode no decode of a constructor is definitional (lean4#13851)
+            let hs := if nested || b.lower then "(by repeat' (first | with_reducible rfl | with_reducible exact HEq.rfl | simp only [-eq_self, " ++
                 String.intercalate ", " pubsems.toList ++ "] | congr 1))" else "rfl"
             raw := raw.push (← lambda f.domain (withParams b (goodName b.members[j]! ++ ".coh") #[par v ++ ".property", hs]))
             unless f.hiddenArg do gargs := gargs.push raw.back!
@@ -3164,7 +3176,8 @@ private def emitLowerPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandE
           try
             emitL ("theorem " ++ name ++ " " ++ ps ++ " " ++ (← fieldsDecl c) ++ " : " ++
               app (pubSemName m) (pArgs b ++ result ++ #[ctorApp b k ci (fieldNames c)]) ++ " = " ++
-              par (withParams b (pieceName m c) sems) ++ "._ir_val := by ir_kernel_rfl")
+              par (withParams b (pieceName m c) sems) ++ "._ir_val := by " ++
+              (if b.lower && !indexed b k then "first | ir_kernel_rfl | exact " ++ par (withParams b (valLemma m c) raw) else "ir_kernel_rfl"))
             pubsems := pubsems.push name
           catch e =>
             set saved
@@ -3282,7 +3295,7 @@ private def emitShapes (b : Block) (g : Nat) : CommandElabM Unit := do
       let eqs' := (r.names.filter (·.2 == .eq)).map (·.1)
       let eqs := m.indices.toList.map fun x => if x.member.isSome then "rfl" else "HEq.rfl"
       let substs := if eqs'.isEmpty then "" else "subst " ++ join eqs' ++ "; "
-      proofs := proofs.push ("  | " ++ c.name.toString ++ " " ++ join ordered ++ " => " ++ substs ++ "exact ⟨rfl, " ++ String.intercalate ", " (eqs ++ hs.toList ++ ["trivial"]) ++ "⟩")
+      proofs := proofs.push ("  | " ++ c.name.toString ++ " " ++ join ordered ++ " => " ++ substs ++ "rw [" ++ rawName m ++ "." ++ c.name.toString ++ "_view]; exact ⟨rfl, " ++ String.intercalate ", " (eqs ++ hs.toList ++ ["trivial"]) ++ "⟩")
     emitDefL "" (shapeName m ++ " " ++ ps ++ " " ++ join arity ++ " (_ir_self : " ++ rawAt b k ++ ") : Mumi.IR.Args (Mumi.IR.Raw " ++ sigAt b g ++ ") (Mumi.IR.decode " ++ sigAt b g ++ ") (" ++ sigAt b g ++ " " ++ sortValue b k ++ ") → Prop\n" ++ String.intercalate "\n" cs.toList)
     emitL ("theorem " ++ shapeLemma m ++ " " ++ ps ++ " " ++ join arity ++ " {_ir_self : " ++ rawAt b k ++ "} (_ir_good : " ++ withParams b (goodName m) (names ++ #["_ir_self"]) ++ ") : " ++ withParams b (shapeName m) (names ++ #["_ir_self", "(Mumi.IR.view " ++ sigAt b g ++ " " ++ sortValue b k ++ " _ir_self)"]) ++ " := by\n  cases _ir_good with\n" ++ String.intercalate "\n" proofs.toList)
 
@@ -3418,7 +3431,9 @@ private def emitSteps (b : Block) (g : Nat) : CommandElabM Unit := do
       -- the body: raise the fields, read the shape, rebuild the public fields, recurse, transport
       let (_, lets, src) ← unpackedFields b k c (fun p dom j => pure ("Mumi.IR.raise " ++ sigAt b g ++ " " ++ lt ++ " (children := _ir_children) " ++ sortValue b j ++ " " ++ par (app p #[packedValue dom])))
       let mut body := projLets mProj ++ lets ++ "let _ir_node := " ++ node ++ "\n  "
-      body := body ++ "let _ir_shape : " ++ (← shapeStmt b k ci mGood src "_ir_node") ++ " := " ++ withParams b (shapeLemma m) (mGood ++ #["_ir_good"]) ++ "\n  "
+      -- the node's view is its fields by `view_pack`, an equation since the kernel renovation
+      let viewPack := "Mumi.IR.view_pack " ++ sigAt b g ++ " _ir_stage _ir_children " ++ sortValue b k ++ " " ++ tuple (tagName m ++ "." ++ c.name.toString) names
+      body := body ++ "let _ir_shape : " ++ (← shapeStmt b k ci mGood src "_ir_node") ++ " := cast (congrArg " ++ par (withParams b (shapeName m) (mGood ++ #["_ir_node"])) ++ " " ++ par viewPack ++ ") " ++ par (withParams b (shapeLemma m) (mGood ++ #["_ir_good"])) ++ "\n  "
       -- public fields and hypotheses
       let mut pubPairs : Array (Name × Syntax) := #[]
       let mut images := #[]
