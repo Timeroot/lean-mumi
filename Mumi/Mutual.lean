@@ -494,7 +494,8 @@ private meta def peelOne (e : Expr) : MetaM (Option (Expr × Expr)) := do
     return some (args.back!, mkAppN (mkConst lemma us) args)
   -- a published recursor: a definition over the frontend's, which reaches no stage engine
   if let .str _ s := n then
-    if (s == "rec" || s.startsWith "rec_") && ((← getEnv).find? n).any (·.isDefinition) then
+    if (s == "rec" || s.startsWith "rec_" || s == "_data_rec" || s.startsWith "_data_rec_") &&
+        ((← getEnv).find? n).any (·.isDefinition) then
       if let some e' ← unfoldDefinition? e then
         return some (e'.headBeta, ← mkHEqRefl e)
   -- not a projection: congruence reads it as it is (`projAsApp`)

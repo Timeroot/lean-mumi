@@ -5655,6 +5655,26 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
                       #[xTy, there, motiveE, refl, x, e]
                     out := Lean.mkApp4 (Lean.mkConst ``cast [lA]) A (Lean.mkApp fam (rest'.replaceFVar x x)) eq out
                   done := done.push x
+              -- a copy's constructor: in lower mode the copy's `toOrig` is the original's
+              -- constructor only by its rule, along which the original's minor premise is cast
+              if tgt ≥ written.size && b.lower then
+                let copy := copyName (tgt - written.size)
+                let rule := copy ++ Name.mkSimple ("toOrig_" ++ c.name.toString)
+                if (← Lean.getEnv).contains rule then
+                  let goal ← Core.betaReduce (← Lean.instantiateMVars concl)
+                  let ri ← Lean.getConstInfo rule
+                  let prf := Lean.mkConst rule (← ri.levelParams.mapM fun _ => Lean.Meta.mkFreshLevelMVar)
+                  let (ms, _, rty) ← forallMetaTelescope (← inferType prf)
+                  if let some (_, l, r) := rty.eq? then
+                    if let some sub := goal.find? fun t => t.isAppOf (copy ++ `toOrig) && t.getAppNumArgs == l.getAppNumArgs then
+                      if ← isDefEq l sub then
+                        let eq ← Lean.instantiateMVars (Lean.mkAppN prf ms)
+                        let r ← Lean.instantiateMVars r
+                        let body ← kabstract goal sub
+                        let motive ← withLocalDeclD `z (← inferType sub) fun z => mkLambdaFVars #[z] (body.instantiate1 z)
+                        let lvl ← getLevel goal
+                        let h ← mkEqSymm (← mkCongrArg motive eq)
+                        out := Lean.mkApp4 (Lean.mkConst ``cast [lvl]) (motive.beta #[r]) goal h out
               mkLambdaFVars args out
             remaining := body.instantiate1 v
             acc := acc.push v
