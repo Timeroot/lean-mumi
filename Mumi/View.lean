@@ -756,8 +756,26 @@ def addCtorIdx (mem : Name) : MetaM Unit := do
         (← mkLambdaFVars xs value)
       modifyEnv fun env => addProtected env dst
 
+/-- `goal : lhs = …` at binders `xs`, by `rule`, an equation whose left side is `lhs` unfolded:
+`lhs`'s case split is matched against the rule's first, so that the rule's motive is the one
+`lhs` has, and the kernel need not reduce two different case splits to compare them. -/
+def proofByRule (rule : Name) (xs : Array Expr) (lhs goal : Expr) : MetaM Expr := do
+  let ri ← getConstInfo rule
+  let prf := mkConst rule (← ri.levelParams.mapM fun _ => mkFreshLevelMVar)
+  let (ms, _, rty) ← forallMetaTelescope (← inferType prf)
+  withTransparency .all do
+    if let some (_, l, _) := rty.eq? then
+      if let some body ← unfoldDefinition? lhs then
+        discard <| isDefEq l body.headBeta
+    unless ← isDefEq rty goal do throwError "`{rule}` is not at{indentExpr lhs}"
+  let value ← instantiateMVars (← mkLambdaFVars xs (← mkExpectedTypeHint (mkAppN prf ms) goal))
+  if value.hasMVar then throwError "`{rule}` at{indentExpr lhs}\nleaves holes"
+  return value
+
 /-- `X.ctorIdx_c : X.ctorIdx (X.c …) = i` for each constructor, by `rfl`: what says which
-constructor a term is, to whatever cannot tell by looking (`Mumi.CtorTactics`). -/
+constructor a term is, to whatever cannot tell by looking (`Mumi.CtorTactics`).  Where that is a
+case split that computes only by its rule `X.casesOn_c` (in lower mode since the kernel
+renovation, lean4#13851), by that rule. -/
 def addCtorIdxRules (mem : Name) (ctors : Array Name) : MetaM Unit := do
   let mut i := 0
   for c in ctors do
@@ -770,10 +788,19 @@ def addCtorIdxRules (mem : Name) (ctors : Array Name) : MetaM Unit := do
     discard <| attempt? `Mumi.view m!"`{mem}.ctorIdx` does not compute at `{c}`" do
       forallTelescope ci.type fun xs _ => do
         let lhs ← mkAppM (mem ++ `ctorIdx) #[mkAppN (mkConst c us) xs]
-        addDeclNow <| .thmDecl {
-          name, levelParams := ci.levelParams
-          type := ← mkForallFVars xs (mkApp3 (mkConst ``Eq [1]) (mkConst ``Nat) lhs (mkNatLit k))
-          value := ← mkLambdaFVars xs (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Nat) lhs) }
+        let goal := mkApp3 (mkConst ``Eq [1]) (mkConst ``Nat) lhs (mkNatLit k)
+        let type ← mkForallFVars xs goal
+        let env ← getEnv
+        try
+          addDeclNow <| .thmDecl {
+            name, levelParams := ci.levelParams, type
+            value := ← mkLambdaFVars xs (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Nat) lhs) }
+        catch e =>
+          setEnv env
+          let rule := Name.mkStr mem s!"casesOn_{c.getString!}"
+          unless env.contains rule do throw e
+          addDeclNow <| .thmDecl {
+            name, levelParams := ci.levelParams, type, value := ← proofByRule rule xs lhs goal }
 
 /-- The `ctorIdx` of what `x` wraps: down a wrapper's fields to the inductive with `n`
 constructors, whose head any constructor of the member builds. -/
@@ -1329,18 +1356,7 @@ def addViewRulesByRfl (mem : Name) (ctors : Array Name) : MetaM Unit := do
         -- (one restated over promoted indices, read through copies): that rule, at the view
         let rule := Name.mkStr mem s!"casesOn_{c.getString!}"
         let byRule : MetaM Unit := do
-          let ri ← getConstInfo rule
-          let prf := mkConst rule (← ri.levelParams.mapM fun _ => mkFreshLevelMVar)
-          let (ms, _, rty) ← forallMetaTelescope (← inferType prf)
-          -- the rule's left side against the view's own case split first, so that its motive is
-          -- the view's (not a constant one `Eq`'s type would give), and the kernel need not
-          -- reduce two different case splits to compare them
-          if let some (_, l, _) := rty.eq? then
-            if let some body ← unfoldDefinition? lhs then
-              discard <| isDefEq l body.headBeta
-          unless ← isDefEq rty goal do throwError "`{rule}` is not at `{mem}.view`"
-          let value ← instantiateMVars (← mkLambdaFVars xs (← mkExpectedTypeHint (mkAppN prf ms) goal))
-          if value.hasMVar then throwError "`{rule}` at `{mem}.view` leaves holes"
+          let value ← proofByRule rule xs lhs goal
           addDeclNow <| .thmDecl {
             name, levelParams := ci.levelParams, type := ← mkForallFVars xs goal, value }
         -- the rule first where there is one: where it is not `rfl`, the kernel takes long to

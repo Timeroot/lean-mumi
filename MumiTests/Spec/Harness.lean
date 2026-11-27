@@ -57,7 +57,10 @@ universes exactly, and no internal name (`_ir_…`, `_nested…`, `nested_…`) 
 show where a reader would see it.  Every rule -- a recursor's or a `casesOn`'s
 at a constructor, a decoder's at a clause -- is to hold by `rfl` in the kernel,
 unless listed `(simp := [...])` (only by `simp` with its lemma) or
-`(unproven := [...])` (no lemma states it).  `(xfail := [rec, injEq, …])` marks
+`(unproven := [...])` (no lemma states it).  An induction-recursion at the universe written
+(`mumi.mahlo`) is built on `Acc.rec'`, which since the kernel renovation (lean4#13851) unfolds
+only by equation: its rules may hold by their lemmas alone, and its eliminators are not
+claimed to reduce in the kernel (`reduce`).  `(xfail := [rec, injEq, …])` marks
 the kinds of claim a block is known to fail: they are then not reported, but a
 listed kind that holds is.  `(rejects)` says the block is to be refused.
 `(inhabited := [t, …])` gives values of the block's members to compute with,
@@ -111,6 +114,10 @@ structure Run where
   unproven : Array Name
   /-- Values of the members written with the block, `(inhabited := [t, …])`. -/
   witnesses : Array Syntax := #[]
+  /-- An induction-recursion at the universe written (`mumi.mahlo`): its stages are built by
+  `Acc.rec'`, which since the kernel renovation (lean4#13851) unfolds only by equation, so its
+  rules hold by their lemmas and nothing of it reduces in the kernel. -/
+  propositional : IO.Ref Bool
 
 private def problem (r : Run) (c : Claim) (m : MessageData) : MetaM Unit := r.problems.modify (·.push (c, m))
 
@@ -482,7 +489,9 @@ private def expectRule (r : Run) (rule : Name) (stmt : Expr) : TermElabM Unit :=
   let h ← holds stmt rule
   let want := if r.simpRules.contains rule then Held.simp
     else if r.unproven.contains rule then Held.no else Held.rfl
-  unless h == want do
+  -- by its lemma, at the universe written
+  let ok := h == want || (← r.propositional.get) && want != .no && h != .no
+  unless ok do
     problem r .rules m!"the rule `{rule}`{indentExpr (← instantiateMVars stmt)}\nholds {h}, expected {want}"
 
 /-- The lemma of rule `base` (`X.rec`, `X.casesOn`, `d`) at constructor `c`: `X.rec_c`. -/
@@ -1599,7 +1608,7 @@ private def computing (r : Run) (m : Member) (block : Values) :
           let decl := Declaration.thmDecl
             { name := `_spec_compute_check, levelParams := [], type := stmt, value := ← mkEqRefl e }
           let opts := maxHeartbeats.set (← getOptions) 20000
-          unless Kernel.Environment.addDecl (← getEnv).toKernelEnv opts decl matches .ok _ do
+          unless (← r.propositional.get) || Kernel.Environment.addDecl (← getEnv).toKernelEnv opts decl matches .ok _ do
             problem r .reduce m!"`{elim}` at{indentExpr v}\ncomputes {n}, which the kernel does not reduce it to"
   unless found || ctors.isEmpty do
     problem r .inhabited m!"no value of `{m.name}` was found to compute with"
@@ -1748,6 +1757,7 @@ def specify (r : Run) (elems : Array Syntax) (sectionVars : Array Expr) (native 
   -- up without `mumi.mahlo`
   let shortNames := inductives.map (·[1][1][0].getId)
   let bump := upper && defs.any fun d => (identsIn d[1][2]).any shortNames.contains
+  r.propositional.set (!upper && defs.any fun d => (identsIn d[1][2]).any shortNames.contains)
   -- the universes the members were declared at, written or bound automatically
   let mut univs := (← getLevelNames)
   for n in memberNames do
@@ -2028,7 +2038,8 @@ private def blockElems (cmd : Syntax) : Option (Array Syntax) :=
   let problems ← IO.mkRef #[]
   let stated ← IO.mkRef #[]
   let checked ← IO.mkRef #[]
-  let r : Run := { problems, stated, checked, simpRules, unproven, witnesses }
+  let propositional ← IO.mkRef false
+  let r : Run := { problems, stated, checked, simpRules, unproven, witnesses, propositional }
   -- under the block's own `set_option … in`
   withSetOptionIn (fun inner => do
     let some elems := blockElems inner | throwErrorAt cmd "mumi_spec expects a `mutual` block or an `inductive`"
