@@ -5724,7 +5724,9 @@ that of a member declared straight at it.  `Deep` is a declaration of its own in
 right after what stays, over the real `T`, as the writer could have written it; the
 block's recursion runs its recursion at motives displaying what `T`'s computes. -/
 
-mumi_spec
+-- Lean v4.36 builds a proposition's `casesOn` from its projections (lean4#14925) and its `recOn`
+-- is that `casesOn`, so even Lean's own `recOn` is not the recursor by `rfl` here
+mumi_spec (xfail := [recOn])
 inductive Wrap (p : Prop) : Prop where
   | mk : p → Wrap p
 

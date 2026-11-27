@@ -253,7 +253,7 @@ private inductive B : Type where
 end
 
 /--
-info: A: some (The one with the nesting. ), A.mk: some (The nesting itself. )
+info: A: some (The one with the nesting.), A.mk: some (The nesting itself.)
 -/
 #guard_msgs in
 open Lean in

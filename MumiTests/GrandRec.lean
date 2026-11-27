@@ -444,7 +444,7 @@ trace: [Mumi.indind] no recursor over the whole block: `Pinned.RecShort.nested_S
     argument has type
       PUnit
     but function has type
-      @RecShort._sub.below motive (RecShort.mk x) → motive (RecShort.mk x)
+      RecShort._sub.below (RecShort.mk x) → motive (RecShort.mk x)
 -/
 #guard_msgs(whitespace := lax) in
 set_option trace.Mumi.indind true in
