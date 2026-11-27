@@ -159,8 +159,9 @@ def pinUniverses (s : String) : CommandElabM String := do
       let base := if tok.endsWith "." then (tok.dropEnd 1).toString else tok
       let pinned := tok.endsWith "." && j < a.size && a[j]! == '{'
       let mut res := tok
-      -- an attribute names a declaration, bare
-      let bare := out.endsWith "implemented_by " || s.startsWith "attribute ["
+      -- an attribute names a declaration, bare, as a tactic unfolding one does
+      let bare := out.endsWith "implemented_by " || s.startsWith "attribute [" ||
+        out.endsWith "unfold " || out.endsWith "delta " || out.endsWith "rw ["
       if !pinned && !bare && block.contains (ns ++ base.toName) then
         if let some ci := env.find? (ns ++ base.toName) then
           -- an eliminator's motive universe, published under a name of Lean's, is
@@ -1205,6 +1206,10 @@ private def emitLower (b : Block) : CommandElabM Unit := do
         "(fun _ir_position => " ++ app f.name.toString (unpacked f.domain "_ir_position") ++ ")"
         else "⟨⟨" ++ f.name.toString ++ ", PUnit.unit⟩⟩"
       emitDefinition "" (raw m ++ "." ++ c.name.toString ++ " " ++ ps ++ " " ++ (← fieldsDecl fs) ++ " : " ++ atParams b (raw m) ++ " := Mumi.IR.roll " ++ signatureAt b ++ " " ++ sortValue b i ++ " " ++ tuple (tagName m ++ "." ++ c.name.toString) values)
+      -- its view and decode, by equation: a stage is built by `Acc.rec'`, which unfolds only so
+      let rolled := app (raw m ++ "." ++ c.name.toString) (pArgs b ++ names fs)
+      emit ("theorem " ++ raw m ++ "." ++ c.name.toString ++ "_view " ++ ps ++ " " ++ (← fieldsDecl fs) ++ " : Mumi.IR.view " ++ signatureAt b ++ " " ++ sortValue b i ++ " " ++ rolled ++ " = " ++ tuple (tagName m ++ "." ++ c.name.toString) values ++ " := Mumi.IR.view_roll _ _ _")
+      emit ("theorem " ++ raw m ++ "." ++ c.name.toString ++ "_decode " ++ ps ++ " " ++ (← fieldsDecl fs) ++ " : Mumi.IR.decode " ++ signatureAt b ++ " " ++ sortValue b i ++ " " ++ rolled ++ " = _root_.IR.Desc.eval (Mumi.IR.Raw " ++ signatureAt b ++ ") (Mumi.IR.decode " ++ signatureAt b ++ ") (" ++ signatureAt b ++ " " ++ sortValue b i ++ ") " ++ tuple (tagName m ++ "." ++ c.name.toString) values ++ " := Mumi.IR.decode_roll _ _ _")
   let mut gs := #[]
   for i in [:b.members.size] do
     let m := b.members[i]!
@@ -1273,7 +1278,7 @@ private def emitLower (b : Block) : CommandElabM Unit := do
       let fs ← rawFields b c
       cs := cs.push ("  | " ++ tuplePattern m c ++ " => " ++ (← fieldLets b fs false) ++ (← shapeProp b i ci fs "_ir_self"))
       let hs := (fs.filter (·.target.isSome)).map ihVar
-      proofs := proofs.push ("  | " ++ c.name.toString ++ " " ++ join (names fs ++ hs) ++ " => exact ⟨rfl, " ++ String.intercalate ", " (hs.toList ++ ["True.intro"]) ++ "⟩")
+      proofs := proofs.push ("  | " ++ c.name.toString ++ " " ++ join (names fs ++ hs) ++ " => rw [" ++ raw m ++ "." ++ c.name.toString ++ "_view]; exact ⟨rfl, " ++ String.intercalate ", " (hs.toList ++ ["True.intro"]) ++ "⟩")
     emitDefinition "" (aux m.name "_Shape" ++ " " ++ ps ++ " (_ir_self : " ++ atParams b (raw m) ++ ") : Mumi.IR.Args (Mumi.IR.Raw " ++ signatureAt b ++ ") (Mumi.IR.decode " ++ signatureAt b ++ ") (" ++ signatureAt b ++ " " ++ sortValue b i ++ ") → Prop\n" ++ String.intercalate "\n" cs.toList)
     emit ("theorem " ++ aux m.name "_shape" ++ " " ++ ps ++ " {_ir_self : " ++ atParams b (raw m) ++ "} (_ir_good : " ++ app (atParams b (good m)) #["_ir_self"] ++ ") : " ++ app (atParams b (aux m.name "_Shape")) #["_ir_self", "(Mumi.IR.view " ++ signatureAt b ++ " " ++ sortValue b i ++ " _ir_self)"] ++ " := by\n  cases _ir_good with\n" ++ String.intercalate "\n" proofs.toList)
 
@@ -1295,7 +1300,9 @@ private def emitLowerRec (b : Block) : CommandElabM Unit := do
       let fs ← rawFields b c
       let node := app "Mumi.IR.pack" #[signatureAt b, relationAt b, "_ir_stage", "_ir_children", sortValue b i, tuplePattern m c]
       let mut body := (← fieldLets b fs true) ++ "let _ir_node := " ++ node ++ "; "
-      body := body ++ "let _ir_shape : " ++ (← shapeProp b i ci fs "_ir_node") ++ " := " ++ app (aux m.name "_shape") (pArgs b ++ #["_ir_good"]) ++ "; "
+      -- the node's view is its fields by `view_pack`, an equation since the kernel renovation
+      let viewPack := app "Mumi.IR.view_pack" #[signatureAt b, "_ir_stage", "_ir_children", sortValue b i, tuplePattern m c]
+      body := body ++ "let _ir_shape : " ++ (← shapeProp b i ci fs "_ir_node") ++ " := cast (congrArg " ++ par (app (atParams b (aux m.name "_Shape")) #["_ir_node"]) ++ " " ++ par viewPack ++ ") " ++ par (app (aux m.name "_shape") (pArgs b ++ #["_ir_good"])) ++ "; "
       let mut images := #[]
       let mut ihs := #[]
       let mut ihPats := #[]
@@ -1322,12 +1329,24 @@ private def emitLowerRec (b : Block) : CommandElabM Unit := do
   for i in [:b.members.size] do
     emitDefinition "@[elab_as_elim, induction_eliminator] " (b.members[i]!.name.toString ++ ".rec " ++ pubCommon ++ " (_ir_self : " ++ typeAt b i ++ ") : " ++ app (motive b i) #["_ir_self"] ++ " := " ++ app ("@" ++ recName) (args ++ #[sortValue b i, "_ir_self.val", par (app (atParams b (aux b.members[i]!.name "_wfOf")) #["_ir_self"]), "_ir_self.property"]))
 
-private def emitEquations (b : Block) : CommandElabM Unit := do
+/-- The raw fields under a public constructor's: each recursive one's value. -/
+private def rawValues (c : Ctor) : CommandElabM (Array String) :=
+  c.fields.mapM fun f => do
+    if f.target.isSome then lambda f.domain (par (applyDomain f.name.toString f.domain) ++ ".val")
+    else pure f.name.toString
+
+private def emitEquations (b : Block) (lower : Bool := false) : CommandElabM Unit := do
   let ps ← paramsDecl b
-  for d in b.decoders do
+  for j in [:b.decoders.size] do
+    let d := b.decoders[j]!
     for ci in [:b.members[d.target]!.ctors.size] do
       let c := b.members[d.target]!.ctors[ci]!
-      emit ("@[simp] theorem " ++ d.name.toString ++ "_" ++ c.name.toString ++ " " ++ ps ++ " " ++ (← fieldsDecl c.fields) ++ " : " ++ app d.name.toString (pArgs b ++ #[ctorApp b d.target ci (names c.fields)]) ++ " = " ++ par (← text d.clauses[ci]!) ++ " := rfl")
+      -- in lower mode a decode is its fields' by equation (`Mumi.IR.decode_roll`)
+      let raws ← rawValues c
+      let proof := if lower then
+          "congrArg (fun _ir_d => _ir_d." ++ outField j ++ ") " ++ par (app (raw b.members[d.target]! ++ "." ++ c.name.toString ++ "_decode") (pArgs b ++ raws))
+        else "rfl"
+      emit ("@[simp] theorem " ++ d.name.toString ++ "_" ++ c.name.toString ++ " " ++ ps ++ " " ++ (← fieldsDecl c.fields) ++ " : " ++ app d.name.toString (pArgs b ++ #[ctorApp b d.target ci (names c.fields)]) ++ " = " ++ par (← text d.clauses[ci]!) ++ " := " ++ proof)
   let common := ps ++ " " ++ motiveDecls b ++ " " ++ (← minorDecls b true)
   let args := pArgs b ++ motiveArgs b ++ minorArgs b
   for i in [:b.members.size] do
@@ -1337,7 +1356,11 @@ private def emitEquations (b : Block) : CommandElabM Unit := do
       for f in c.fields do
         if let some j := f.target then
           ihs := ihs.push (← lambda f.domain (app ("@" ++ b.members[j]!.name.toString ++ ".rec") (args ++ #[applyDomain f.name.toString f.domain])))
-      emit ("@[simp] theorem " ++ b.members[i]!.name.toString ++ ".rec_" ++ c.name.toString ++ " " ++ common ++ " " ++ (← fieldsDecl c.fields) ++ " : " ++ app ("@" ++ b.members[i]!.name.toString ++ ".rec") (args ++ #[ctorApp b i ci (names c.fields)]) ++ " = " ++ app (minor b i ci) (names c.fields ++ ihs) ++ " := rfl")
+      -- in lower mode the recursion takes one step by equation (`Mumi.IR.inductionW_roll`)
+      let proof := if lower then
+          "by\n  unfold " ++ b.members[i]!.name.toString ++ ".rec\n  unfold " ++ aux b.members[0]!.name "_induction" ++ "\n  erw [Mumi.IR.inductionW_roll]\n  rfl"
+        else "rfl"
+      emit ("@[simp] theorem " ++ b.members[i]!.name.toString ++ ".rec_" ++ c.name.toString ++ " " ++ common ++ " " ++ (← fieldsDecl c.fields) ++ " : " ++ app ("@" ++ b.members[i]!.name.toString ++ ".rec") (args ++ #[ctorApp b i ci (names c.fields)]) ++ " = " ++ app (minor b i ci) (names c.fields ++ ihs) ++ " := " ++ proof)
   for i in [:b.members.size] do
     let m := b.members[i]!
     emitDefinition "@[elab_as_elim] " (m.name.toString ++ ".recOn " ++ (← pubParamsDecl b) ++ " " ++ motiveDecls b ++ " (_ir_self : " ++ typeAt b i ++ ") " ++ (← minorDecls b true) ++ " : " ++ app (motive b i) #["_ir_self"] ++ " := " ++ app ("@" ++ m.name.toString ++ ".rec") (args ++ #["_ir_self"]))
@@ -1386,13 +1409,20 @@ private def emitViews (b : Block) (lower : Bool) : CommandElabM Unit := do
     let mut body := ""
     if lower then
       let argsTy := "Mumi.IR.Args (Mumi.IR.Raw " ++ signatureAt b ++ ") (Mumi.IR.decode " ++ signatureAt b ++ ") (" ++ signatureAt b ++ " " ++ sortValue b i ++ ")"
-      body := "  let _ir_expose (_ir_args : " ++ argsTy ++ ") : " ++ app (atParams b (aux m.name "_Shape")) #["_ir_self.val", "_ir_args"] ++ " → " ++ app (atParams b (viewName m)) #["_ir_self"] ++ " :=\n    match _ir_args with\n" ++ String.intercalate "\n" cases.toList ++ "\n  _ir_expose (Mumi.IR.view " ++ signatureAt b ++ " " ++ sortValue b i ++ " _ir_self.val) " ++ app (aux m.name "_shape") (pArgs b ++ #["_ir_self.property"])
+      -- its matcher apart, so that a view equation can carry the shape proof along
+      emitDefinition "" (m.name.toString ++ "._ir_expose " ++ ps ++ " (_ir_self : " ++ typeAt b i ++ ") (_ir_args : " ++ argsTy ++ ") : " ++ app (atParams b (aux m.name "_Shape")) #["_ir_self.val", "_ir_args"] ++ " → " ++ app (atParams b (viewName m)) #["_ir_self"] ++ " :=\n  match _ir_args with\n" ++ String.intercalate "\n" cases.toList)
+      body := "  " ++ app (m.name.toString ++ "._ir_expose") (pArgs b ++ #["_ir_self", "(Mumi.IR.view " ++ signatureAt b ++ " " ++ sortValue b i ++ " _ir_self.val)", par (app (aux m.name "_shape") (pArgs b ++ #["_ir_self.property"]))])
     else
       body := "  match _ir_self with\n  | ⟨_, _ir_code⟩ => match _ir_code with\n" ++ String.intercalate "\n" cases.toList
     emitDefinition "" (m.name.toString ++ "._ir_view " ++ ps ++ " (_ir_self : " ++ typeAt b i ++ ") : " ++ app (atParams b (viewName m)) #["_ir_self"] ++ " :=\n" ++ body)
     for ci in [:m.ctors.size] do
       let c := m.ctors[ci]!
-      emit ("@[simp] theorem " ++ m.name.toString ++ "._ir_view_" ++ c.name.toString ++ " " ++ ps ++ " " ++ (← fieldsDecl c.fields) ++ " : " ++ app (m.name.toString ++ "._ir_view") (pArgs b ++ #[ctorApp b i ci (names c.fields)]) ++ " = " ++ app (viewName m ++ "." ++ c.name.toString) (names c.fields) ++ " := rfl")
+      -- in lower mode the raw value's view is its fields by equation, the shape proof carried along
+      let raws ← rawValues c
+      let proof := if lower then
+          "(Mumi.IR.dcongr " ++ par (app (m.name.toString ++ "._ir_expose") (pArgs b ++ #[ctorApp b i ci (names c.fields)])) ++ " " ++ par (app (raw m ++ "." ++ c.name.toString ++ "_view") (pArgs b ++ raws)) ++ " _).trans rfl"
+        else "rfl"
+      emit ("@[simp] theorem " ++ m.name.toString ++ "._ir_view_" ++ c.name.toString ++ " " ++ ps ++ " " ++ (← fieldsDecl c.fields) ++ " : " ++ app (m.name.toString ++ "._ir_view") (pArgs b ++ #[ctorApp b i ci (names c.fields)]) ++ " = " ++ app (viewName m ++ "." ++ c.name.toString) (names c.fields) ++ " := " ++ proof)
     let mut minors := #[]
     let mut branches := #[]
     for ci in [:m.ctors.size] do
@@ -1410,7 +1440,10 @@ private def emitViews (b : Block) (lower : Bool) : CommandElabM Unit := do
     emitDefinition "@[elab_as_elim] " (m.name.toString ++ ".cases " ++ (← pubParamsDecl b) ++ " " ++ mot ++ " " ++ join minors ++ " (_ir_self : " ++ typeAt b i ++ ") : motive _ir_self := " ++ app ("@" ++ m.name.toString ++ ".casesOn") (pArgs b ++ #["motive", "_ir_self"] ++ minorNames))
     for ci in [:m.ctors.size] do
       let c := m.ctors[ci]!
-      emit ("@[simp] theorem " ++ m.name.toString ++ ".casesOn_" ++ c.name.toString ++ " " ++ ps ++ " " ++ mot ++ " " ++ join minors ++ " " ++ (← fieldsDecl c.fields) ++ " : " ++ app ("@" ++ m.name.toString ++ ".casesOn") (pArgs b ++ #["motive", ctorApp b i ci (names c.fields)] ++ minorNames) ++ " = " ++ app (minor b i ci) (names c.fields) ++ " := rfl")
+      let proof := if lower then
+          "by\n  delta " ++ m.name.toString ++ ".casesOn\n  rw [" ++ m.name.toString ++ "._ir_view_" ++ c.name.toString ++ "]"
+        else "rfl"
+      emit ("@[simp] theorem " ++ m.name.toString ++ ".casesOn_" ++ c.name.toString ++ " " ++ ps ++ " " ++ mot ++ " " ++ join minors ++ " " ++ (← fieldsDecl c.fields) ++ " : " ++ app ("@" ++ m.name.toString ++ ".casesOn") (pArgs b ++ #["motive", ctorApp b i ci (names c.fields)] ++ minorNames) ++ " = " ++ app (minor b i ci) (names c.fields) ++ " := " ++ proof)
 
 def elaborate (elems : Array Syntax) : CommandElabM Unit := do
   let b ← readBlock elems
@@ -1421,7 +1454,7 @@ def elaborate (elems : Array Syntax) : CommandElabM Unit := do
   if mumi.mahlo.get (← getOptions) then
     emitLower b
     emitLowerRec b
-    emitEquations b
+    emitEquations b (lower := true)
     emitViews b true
   else
     emitUpper b

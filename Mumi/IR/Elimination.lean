@@ -88,6 +88,27 @@ theorem view_pack (i : I) (children : ∀ j, r j i → Acc r j) (s : S)
   rw [cast_cast]
   rfl
 
+/-- Raising what was lowered gives the fields back: a raised value is the lowered one with its
+own stage and code, at another accessibility proof. -/
+theorem raiseArgs_lowerArgs (wf : WellFounded r) {i : I} (children : ∀ j, r j i → Acc r j) {s : S} :
+    (d : Desc D s) → (args : Desc.Args (U sig r) (decode sig r) d) →
+    (h : Desc.All (U sig r) (decode sig r) (fun _ a => r a.stage i) d args) →
+    raiseArgs sig r (children := children) d (lowerArgs sig r wf d args h) = args
+  | .ret _, _, _ => rfl
+  | .sigma A next, ⟨a, rest⟩, h =>
+    congrArg (fun t => (⟨a, t⟩ : Desc.Args (U sig r) (decode sig r) (.sigma A next)))
+      (raiseArgs_lowerArgs wf children (next a) rest h)
+  | .delta A sort next, ⟨xs, rest⟩, h =>
+    congrArg (fun t => (⟨xs, t⟩ : Desc.Args (U sig r) (decode sig r) (.delta A sort next)))
+      (raiseArgs_lowerArgs wf children _ rest h.2)
+
+/-- A rolled node's view is its fields. -/
+theorem view_rollAt (wf : WellFounded r) (children : ∀ i j, r j i → Acc r j) (i : I) (s : S)
+    (args : Desc.Args (U sig r) (decode sig r) (sig s))
+    (bound : Desc.All (U sig r) (decode sig r) (fun _ a => r a.stage i) (sig s) args) :
+    view sig r s (rollAt sig r wf children i s args bound) = args :=
+  (view_pack sig r i (children i) s _).trans (raiseArgs_lowerArgs sig r wf (children i) (sig s) args bound)
+
 /-- A dependent induction step with access to every earlier-stage recursive result. -/
 def Step (C : (s : S) → U sig r s → Sort w) :=
   ∀ (i : I) (children : ∀ j, r j i → Acc r j) (s : S)

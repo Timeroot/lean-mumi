@@ -120,6 +120,48 @@ def inductionW {C : (s : S) → Raw sig s → Sort w}
     (step : _root_.IR.Stage.StepW sig (model sig).lt C) (s : S) (a : Raw sig s) (h : Wf sig s a) : C s a :=
   _root_.IR.Raw.inductionW sig step s a h
 
+/-! ### One layer, by equation
+
+Since the kernel renovation (lean4#13851) a stage is built by `Acc.rec'`, which unfolds only by
+equation: a rolled value's view, decode and recursion are its fields' by these, not by `rfl`. -/
+
+@[simp] theorem view_roll (s : S) (args : _root_.IR.Desc.Args (Raw sig) (decode sig) (sig s)) :
+    view sig s (roll sig s args) = args :=
+  _root_.IR.Stage.view_rollAt sig (model sig).lt (model sig).wf (_root_.IR.childAcc sig) _ s args _
+
+@[simp] theorem decode_roll (s : S) (args : _root_.IR.Desc.Args (Raw sig) (decode sig) (sig s)) :
+    decode sig s (roll sig s args) = _root_.IR.Desc.eval (Raw sig) (decode sig) (sig s) args :=
+  _root_.IR.Raw.decode_roll sig s args
+
+theorem induction_roll {C : (s : S) → Raw sig s → Sort w}
+    (step : _root_.IR.Stage.Step sig (model sig).lt C) (s : S)
+    (args : _root_.IR.Desc.Args (Raw sig) (decode sig) (sig s)) :
+    @induction _ _ sig C step s (roll sig s args) =
+      step _ (_root_.IR.childAcc sig _) s
+        (_root_.IR.Stage.lowerArgs sig (model sig).lt (model sig).wf (sig s) args ((model sig).bound s args).property)
+        (fun t p => @induction _ _ sig C step t (_root_.IR.Stage.raise sig (model sig).lt t p)) :=
+  _root_.IR.Stage.induction_pack sig (model sig).lt step _ _ s _
+
+theorem inductionW_roll {C : (s : S) → Raw sig s → Sort w}
+    (step : _root_.IR.Stage.StepW sig (model sig).lt C) (s : S)
+    (args : _root_.IR.Desc.Args (Raw sig) (decode sig) (sig s)) (h : Wf sig s (roll sig s args)) :
+    @inductionW _ _ sig C step s (roll sig s args) h =
+      step _ (_root_.IR.childAcc sig _) s
+        (_root_.IR.Stage.lowerArgs sig (model sig).lt (model sig).wf (sig s) args ((model sig).bound s args).property)
+        (_root_.IR.Desc.ihOf C (sig s) _ fun q => @inductionW _ _ sig C step _ _ (wfAll sig _ _)) :=
+  _root_.IR.Stage.inductionW_pack sig (model sig).lt step _ _ s _ h
+
+theorem view_pack (i : (model sig).Level) (children : ∀ j, (model sig).lt j i → Acc (model sig).lt j) (s : S)
+    (args : _root_.IR.Desc.Args (_root_.IR.Stage.Pred (model sig).lt i
+      (fun j h => _root_.IR.Stage.build sig (model sig).lt j (children j h))) (_root_.IR.Stage.predDecode (model sig).lt) (sig s)) :
+    view sig s (_root_.IR.Stage.pack sig (model sig).lt i children s args) =
+      _root_.IR.Stage.raiseArgs sig (model sig).lt (sig s) args :=
+  _root_.IR.Stage.view_pack sig (model sig).lt i children s args
+
+/-- A function of a value and a proof about it, at an equal value: the proof carried along. -/
+theorem dcongr {α : Sort u} {P : α → Sort v} {β : Sort w} (f : (a : α) → P a → β) {x y : α} (h : x = y)
+    (p : P x) : f x p = f y (h ▸ p) := by subst h; rfl
+
 variable {I : Type u} (r : I → I → Prop)
 
 unsafe def packImpl (i : I) (children : ∀ j, r j i → Acc r j) (s : S)
