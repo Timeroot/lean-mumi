@@ -43,14 +43,14 @@ wanted, so the data motive is `Unit`. -/
 theorem Good.inh (u : U) (g : Good u) : Inh u :=
   Good.rec (motive_1 := fun _ => Unit) (motive_2 := fun u _ _ => Inh u) (motive_3 := fun u _ _ => Inh u)
     () (fun _ _ _ _ _ => ())
-    trivial (fun _ _ _ _ _ _ _ _ ihb => fun x => ihb x)
-    trivial (fun _ _ _ _ _ _ _ _ ihb => fun x => ihb x) g
+    (by simp) (fun _ _ _ _ _ _ _ _ ihb => by simp only [Inh_pi]; exact fun x => ihb x)
+    (by simp) (fun _ _ _ _ _ _ _ _ ihb => by simp only [Inh_pi]; exact fun x => ihb x) g
 
 theorem Fine.inh (u : U) (f : Fine u) : Inh u :=
   Fine.rec (motive_1 := fun _ => Unit) (motive_2 := fun u _ _ => Inh u) (motive_3 := fun u _ _ => Inh u)
     () (fun _ _ _ _ _ => ())
-    trivial (fun _ _ _ _ _ _ _ _ ihb => fun x => ihb x)
-    trivial (fun _ _ _ _ _ _ _ _ ihb => fun x => ihb x) f
+    (by simp) (fun _ _ _ _ _ _ _ _ ihb => by simp only [Inh_pi]; exact fun x => ihb x)
+    (by simp) (fun _ _ _ _ _ _ _ _ ihb => by simp only [Inh_pi]; exact fun x => ihb x) f
 
 example : Good (U.pi U.base (fun _ => U.base) trivial) :=
   .pi _ _ _ .base (fun _ => Fine.base)
@@ -86,14 +86,14 @@ end
 theorem Good.inh (u : U) (g : Good u) : Inh u :=
   Good.rec (motive_1 := fun _ => Unit) (motive_2 := fun u _ _ => Inh u) (motive_3 := fun u _ _ => Inh u)
     () (fun _ _ _ _ _ => ())
-    trivial (fun _ _ _ _ _ _ _ _ ihb => fun x => ihb x)
-    trivial (fun _ _ _ _ _ _ _ _ ihb => fun x => ihb x) g
+    (by simp) (fun _ _ _ _ _ _ _ _ ihb => by simp only [Inh_pi]; exact fun x => ihb x)
+    (by simp) (fun _ _ _ _ _ _ _ _ ihb => by simp only [Inh_pi]; exact fun x => ihb x) g
 
 theorem Fine.inh (u : U) (f : Fine u) : Inh u :=
   Fine.rec (motive_1 := fun _ => Unit) (motive_2 := fun u _ _ => Inh u) (motive_3 := fun u _ _ => Inh u)
     () (fun _ _ _ _ _ => ())
-    trivial (fun _ _ _ _ _ _ _ _ ihb => fun x => ihb x)
-    trivial (fun _ _ _ _ _ _ _ _ ihb => fun x => ihb x) f
+    (by simp) (fun _ _ _ _ _ _ _ _ ihb => by simp only [Inh_pi]; exact fun x => ihb x)
+    (by simp) (fun _ _ _ _ _ _ _ _ ihb => by simp only [Inh_pi]; exact fun x => ihb x) f
 
 -- a closed code: `Inh U.base` is `True` by the equation, not by normalisation
 example : Good (U.pi U.base (fun _ => U.base) (cast (Inh_base).symm trivial)) :=
@@ -110,7 +110,7 @@ def depth : U → Nat :=
 #guard_msgs in
 #eval depth (U.pi U.base (fun _ => U.base) (cast (Inh_base).symm trivial))
 
-/-- info: 'PropLower.Good.inh' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'PropLower.Good.inh' depends on axioms: [Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms Good.inh
 

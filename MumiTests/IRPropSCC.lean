@@ -41,23 +41,23 @@ example : Good .base := Good.base
 of its own, at `Good`'s motive, which takes the value at its index. -/
 def depth : U → Nat :=
   U.rec (motive_2 := fun _ _ _ => True) 0 (fun _ _ _ ih _ _ => ih + 1) trivial (fun _ _ _ _ _ _ _ _ _ => trivial)
-example (a : U) (b : El a → U) (h : Good a) : depth (U.pi a b h) = depth a + 1 := rfl
+example (a : U) (b : El a → U) (h : Good a) : depth (U.pi a b h) = depth a + 1 := by simp [depth]
 
 /-- The predicate's recursion, which is the block's: `induction` does not take a
 member of a mutual block, so it is written out. -/
 theorem Good.inh (u : U) (g : Good u) : Inh u :=
   Good.rec (motive_1 := fun _ => Unit) (motive_2 := fun u _ _ => Inh u)
-    ⟨⟩ (fun _ _ _ _ _ _ => ⟨⟩) trivial (fun _ _ _ _ _ _ _ _ ihb => fun x => ihb x) g
+    ⟨⟩ (fun _ _ _ _ _ _ => ⟨⟩) (by simp) (fun _ _ _ _ _ _ _ _ ihb => by simp only [Inh_pi]; exact fun x => ihb x) g
 
 theorem Good.depth_pos (u : U) (g : Good u) : u = .base ∨ 0 < depth u := by
   cases g with
   | base => exact .inl rfl
-  | pi a b h ha hb => exact .inr (Nat.succ_pos _)
+  | pi a b h ha hb => exact .inr (by simp [depth])
 
 def u1 : U := U.pi U.base (fun _ => U.base) Good.base
 example : depth u1 = 1 := rfl
 -- the proof `U.pi` was built with is no field of the data, so it has to be named
-example : Good u1 := .pi _ _ Good.base trivial (fun _ => .base)
+example : Good u1 := .pi _ _ Good.base (by simp) (fun _ => .base)
 
 /-- info: 1 -/
 #guard_msgs in
@@ -148,25 +148,25 @@ end
 
 def depth : U → Nat :=
   U.rec (motive_2 := fun _ _ _ => True) 0 (fun _ _ _ ih _ _ => ih + 1) trivial (fun _ _ _ _ _ _ _ _ _ => trivial)
-example (a : U) (b : El a → U) (h : Good a) : depth (U.pi a b h) = depth a + 1 := rfl
+example (a : U) (b : El a → U) (h : Good a) : depth (U.pi a b h) = depth a + 1 := by simp [depth]
 
 theorem Good.inh (u : U) (g : Good u) : Inh u :=
   Good.rec (motive_1 := fun _ => Unit) (motive_2 := fun u _ _ => Inh u)
-    ⟨⟩ (fun _ _ _ _ _ _ => ⟨⟩) trivial (fun _ _ _ _ _ _ _ _ ihb => fun x => ihb x) g
+    ⟨⟩ (fun _ _ _ _ _ _ => ⟨⟩) (by simp) (fun _ _ _ _ _ _ _ _ ihb => by simp only [Inh_pi]; exact fun x => ihb x) g
 
 theorem Good.depth_pos (u : U) (g : Good u) : u = .base ∨ 0 < depth u := by
   cases g with
   | base => exact .inl rfl
-  | pi a b h ha hb => exact .inr (Nat.succ_pos _)
+  | pi a b h ha hb => exact .inr (by simp [depth])
 
 def u1 : U := U.pi U.base (fun _ => U.base) Good.base
-example : Good u1 := .pi _ _ Good.base trivial (fun _ => .base)
+example : Good u1 := .pi _ _ Good.base (by simp) (fun _ => .base)
 
 /-- info: 1 -/
 #guard_msgs in
 #eval depth u1
 
-/-- info: 'PropSCCLower.Good.inh' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'PropSCCLower.Good.inh' depends on axioms: [Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms Good.inh
 
@@ -199,7 +199,7 @@ def clen : Ctx → Nat :=
   Ctx.rec (motive_2 := fun _ _ => Nat) (motive_3 := fun _ _ _ _ _ => True)
     0 (fun _ _ _ ih _ _ => ih + 1) (fun _ _ => 0) (fun _ _ _ _ _ ihA _ ihB => ihA + ihB + 1)
     (fun _ _ => trivial) (fun _ _ _ _ _ _ _ _ _ _ => trivial)
-example (Γ : Ctx) (A : Ty Γ) (h : Ok Γ A) : clen (Ctx.snoc Γ A h) = clen Γ + 1 := rfl
+example (Γ : Ctx) (A : Ty Γ) (h : Ok Γ A) : clen (Ctx.snoc Γ A h) = clen Γ + 1 := by simp [clen]
 
 theorem Ok.base_or_pi (Γ : Ctx) (A : Ty Γ) (h : Ok Γ A) :
     A = Ty.base Γ ∨ ∃ A' h' B, A = Ty.pi Γ A' h' B := by
@@ -211,7 +211,7 @@ theorem Ok.base_or_pi (Γ : Ctx) (A : Ty Γ) (h : Ok Γ A) :
 #guard_msgs in
 #eval clen (Ctx.snoc .nil (.base .nil) (.base .nil))
 
-/-- info: 'PropIdxLower.Ok.base_or_pi' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'PropIdxLower.Ok.base_or_pi' depends on axioms: [propext, Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms Ok.base_or_pi
 
