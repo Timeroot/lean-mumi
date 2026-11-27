@@ -434,7 +434,7 @@ def uDep {n : Nat} {Γ : UCtx} : UTy n Γ → Nat
   | .wrap _ _ A => uDep A + 1
   | .up _ _ A => uDep A + 1
 
-/-- info: 'MumiTests.Match.uDep' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'MumiTests.Match.uDep' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms uDep
 
@@ -950,7 +950,7 @@ def size {Γ : Ctx} {t : Ty} (e : Tm Γ t) : Nat :=
 #guard_msgs in
 #eval size (Tm.app .nil .base .base (.var .nil (.arr .base .base)) (.var .nil .base))
 
-/-- info: 'MumiTests.Match.Typed.size' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'MumiTests.Match.Typed.size' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms size
 

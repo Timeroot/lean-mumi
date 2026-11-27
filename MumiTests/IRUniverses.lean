@@ -82,7 +82,7 @@ def v0 : F A.a0 := cast F_a0.symm Nat
 #guard_msgs in
 #eval sizeB (B.b1 (A.a1 A.a0 fun _ => A.a0) (cast (F_a1 A.a0 fun _ => A.a0).symm fun _ => v0) B.b0 fun _ => B.b0)
 
-/-- info: 'UnivLower.sizeB' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'UnivLower.sizeB' depends on axioms: [Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms sizeB
 

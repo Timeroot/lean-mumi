@@ -294,7 +294,7 @@ def tsize {Γ : Ctx} : Ty Γ → Nat
   | .base _ => 1
   | .arr _ A B => tsize A + tsize B + 1
 
-/-- info: 'MumiTests.Demo.IndInd.tsize' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'MumiTests.Demo.IndInd.tsize' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms tsize
 
@@ -555,7 +555,7 @@ def uDep {n : Nat} {Γ : UCtx} : UTy n Γ → Nat
   | .wrap _ _ A => uDep A + 1
   | .up _ _ A => uDep A + 1
 
-/-- info: 'MumiTests.Demo.CrossIndex.uDep' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'MumiTests.Demo.CrossIndex.uDep' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms uDep
 

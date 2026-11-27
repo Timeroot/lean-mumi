@@ -1330,9 +1330,7 @@ aliased as a data member is and the bridge gives it back. -/
 
 namespace PropAtLocal
 
--- Lean v4.36 builds a proposition's `casesOn` from its projections (lean4#14925) and its `recOn`
--- is that `casesOn`, so even Lean's own `recOn` is not the recursor by `rfl` here
-mumi_spec (xfail := [recOn])
+mumi_spec
 inductive PWrap (p : Prop) : Prop where
   | mk : p → PWrap p
 

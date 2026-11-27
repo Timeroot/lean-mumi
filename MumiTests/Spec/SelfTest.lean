@@ -298,7 +298,7 @@ def sizes : List R → Nat
 termination_by t => sizeOf t
 end
 
-/-- info: 'Native.ForRecursion.size' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Native.ForRecursion.size' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms size
 

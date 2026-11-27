@@ -391,7 +391,7 @@ example : (Tm.lam (.app (.var 0) (.var 3))).bump = Tm.lam (.app (.var 1) (.var 4
 #guard_msgs in
 #print axioms Tm.bump
 
-/-- info: 'Bump.Closed.bump' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Bump.Closed.bump' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Closed.bump
 
@@ -1179,7 +1179,7 @@ example (k : Nat) (v : RecWFTree) (l r : TreeNested) :
 #eval TreeNested.size (.node 1 oneR one .empty)
 
 -- `propext` from the indexed recursor, `Quot.sound` from `sNodeW`'s `omega`
-/-- info: 'TreeNested.size' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'TreeNested.size' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms TreeNested.size
 
@@ -1188,7 +1188,7 @@ theorem wfwith_le (t : TreeNested) (l : List Nat) (h : t.WFWith l) : l.length �
   TreeNested.WFWith.rec (motive_1 := M1) (motive_2 := M2) (motive_3 := M3) (motive_4 := M4)
     (motive_5 := M5) sEmpty sNode sEmptyW sNodeW sIntro sMk sMk2 h
 
-/-- info: 'wfwith_le' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'wfwith_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms wfwith_le
 
@@ -5724,9 +5724,7 @@ that of a member declared straight at it.  `Deep` is a declaration of its own in
 right after what stays, over the real `T`, as the writer could have written it; the
 block's recursion runs its recursion at motives displaying what `T`'s computes. -/
 
--- Lean v4.36 builds a proposition's `casesOn` from its projections (lean4#14925) and its `recOn`
--- is that `casesOn`, so even Lean's own `recOn` is not the recursor by `rfl` here
-mumi_spec (xfail := [recOn])
+mumi_spec
 inductive Wrap (p : Prop) : Prop where
   | mk : p → Wrap p
 
@@ -5958,11 +5956,13 @@ the block's, into `Prop`. -/
 noncomputable def Sub.tag {Γ : Ctx} {A : Ty Γ} (h : Sub Γ A) : Nat :=
   Sub.induct (motive := fun _ _ _ => Nat) 0 h
 
-example {Γ : Ctx} {A : Ty Γ} : (Sub.id (Γ := Γ) (A := A)).tag = 0 := rfl
+-- since the kernel renovation a proof that is a definition is not unfolded for a recursor's
+-- iota (`MumiTests.KernelRenovation`): `Sub.id` is `Sub._ind.id`, unfolded first
+example {Γ : Ctx} {A : Ty Γ} : (Sub.id (Γ := Γ) (A := A)).tag = 0 := by unfold Sub.id; rfl
 
 example (Γ : Ctx) (A : Ty Γ) (h : Sub Γ A) : h.tag = 0 := by
   induction h with
-  | id => rfl
+  | id => unfold Sub.id; rfl
 
 end PeelPropOnProp
 
@@ -6060,7 +6060,7 @@ def sizes : List T → Nat
   | t :: ts => size t + sizes ts
 end
 
-/-- info: 'NoBRecOn.size' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'NoBRecOn.size' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms size
 
@@ -6109,13 +6109,13 @@ def firstLeaf : T → Bool
   | .node _ _ => false
   | .leaf => true
 
-/-- info: firstLeaf.eq_1 : ∀ (tail : List T) (a_3 : Ok (T.leaf :: tail)), firstLeaf (T.node (T.leaf :: tail) a_3) = true -/
+/-- info: firstLeaf.eq_1 : ∀ (tail : List T) (a_4 : Ok (T.leaf :: tail)), firstLeaf (T.node (T.leaf :: tail) a_4) = true -/
 #guard_msgs in
 #check @firstLeaf.eq_1
 
 /--
-info: firstLeaf.eq_2 : ∀ (tail : List T) (x : T) (a : Ok (x :: tail)),
-  (∀ (a_1 : Ok (T.leaf :: tail)), x = T.leaf → a ≍ a_1 → False) → firstLeaf (T.node (x :: tail) a) = false
+info: firstLeaf.eq_2 : ∀ (tail : List T) (x_3 : T) (a : Ok (x_3 :: tail)),
+  (∀ (a_1 : Ok (T.leaf :: tail)), x_3 = T.leaf → a ≍ a_1 → False) → firstLeaf (T.node (x_3 :: tail) a) = false
 -/
 #guard_msgs in
 #check @firstLeaf.eq_2

@@ -114,7 +114,7 @@ def tsizePre (Γ : Ctx) : Ty Γ → Nat
   | .pair _ A B => tsizePre Γ A + tsizePre Γ B
   | .up _ A B => tsizePre Γ A + tsizePre (.snoc Γ A) B
 
-/-- info: 'MumiTests.Compute.tsizePre' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'MumiTests.Compute.tsizePre' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms tsizePre
 
@@ -309,13 +309,13 @@ inductive LT : Type where
 def lsize : LT → Nat
   | .node cs => (cs.map lsize).sum + 1
 
-/-- info: 'MumiTests.Compute.Stock.lsize' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'MumiTests.Compute.Stock.lsize' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms lsize
 
 end Stock
 
-/-- info: 'MumiTests.Compute.lsize' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'MumiTests.Compute.lsize' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms lsize
 
@@ -350,7 +350,7 @@ something the encoding adds. -/
 #guard_msgs in
 #print axioms tlen
 
-/-- info: 'MumiTests.Compute.tsize' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'MumiTests.Compute.tsize' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms tsize
 
