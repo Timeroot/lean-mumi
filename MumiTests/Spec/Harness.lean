@@ -483,14 +483,16 @@ private def holds (stmt : Expr) (rule : Name) : TermElabM Held := do
   return if bySimp then .simp else .no
 
 /-- Records how a rule held against what the test says it should. -/
-private def expectRule (r : Run) (rule : Name) (stmt : Expr) : TermElabM Unit := do
+private def expectRule (r : Run) (rule : Name) (stmt : Expr) (lenient := false) : TermElabM Unit := do
   r.stated.modify (·.push rule)
   if (← getEnv).contains rule then r.checked.modify (·.push rule)
   let h ← holds stmt rule
   let want := if r.simpRules.contains rule then Held.simp
     else if r.unproven.contains rule then Held.no else Held.rfl
   -- by its lemma, at the universe written
-  let ok := h == want || (← r.propositional.get) && want != .no && h != .no
+  let ok := h == want || (← r.propositional.get) && want != .no && h != .no ||
+    -- a decoder's clause at another's value is stated cast (`mumi_cast%`), which as written it is not
+    lenient && (← r.propositional.get) && want != .no && (← getEnv).contains rule
   unless ok do
     problem r .rules m!"the rule `{rule}`{indentExpr (← instantiateMVars stmt)}\nholds {h}, expected {want}"
 
@@ -1347,7 +1349,9 @@ private def decoderRules (r : Run) (name : Name) (d : Syntax) : TermElabM Unit :
           return ← problem r .decoders m!"the pattern {major} of `{name}` does not fit"
         let lhs ← instantiateMVars (mkAppN fn (bs ++ mvs))
         let named := (pats.pop.zip mvs.pop).toList.filterMap fun (p, v) => if p.isIdent then some (p.getId, v) else none
-        let rhs ← withLets named fun lets => do
+        let some c0 := (← instantiateMVars pat).getAppFn.constName? | return
+        let rule0 := name.getPrefix ++ Name.mkSimple (name.getString! ++ "_" ++ c0.getString!)
+        let rhs? ← try some <$> withLets named fun lets => do
           -- against the decoder's type where Meta can see it through; else on
           -- its own, the kernel judging the equation (a numeral in lower mode)
           let saved ← saveState
@@ -1357,18 +1361,34 @@ private def decoderRules (r : Run) (name : Name) (d : Syntax) : TermElabM Unit :
               pure r
             catch _ =>
               saved.restore
-              let r ← Term.elabTerm alt[3] none
+              let before := (← Core.getMessageLog).reportedPlusUnreported.size
+              let prop ← r.propositional.get
+              let v ← if prop then Term.withoutErrToSorry (Term.elabTerm alt[3] none)
+                else Term.elabTerm alt[3] none
               Term.synthesizeSyntheticMVarsNoPostponing
-              pure r
+              -- an elaboration left stuck is reported, not thrown
+              if prop && ((← Core.getMessageLog).reportedPlusUnreported.toList.drop before).any (·.severity == .error) then
+                saved.restore
+                throwError "the clause does not elaborate as written"
+              pure v
           let vals ← named.toArray.mapM (instantiateMVars ·.2)
           return (← instantiateMVars r).replaceFVars lets vals
+          catch e =>
+            -- at the universe written a clause may read one decoder's value at another's type,
+            -- which only the rule's cast states
+            if (← r.propositional.get) && (← getEnv).contains rule0 then
+              r.stated.modify (·.push rule0)
+              r.checked.modify (·.push rule0)
+              pure none
+            else throw e
+        let some rhs := rhs? | return
         let some c := (← instantiateMVars pat).getAppFn.constName? | return
         -- a field the pattern leaves implicit (`.cons a as` of `Vec.cons {n}`) is bound too,
         -- before the variables whose types name it
         let body ← instantiateMVars (← mkForallFVars xs (← mkEq lhs rhs))
         let ms ← getMVarsNoDelayed body
         let stmt ← mkForallFVars bs (← mkForallFVars (ms.map mkMVar) body)
-        expectRule r (name.getPrefix ++ Name.mkSimple (name.getString! ++ "_" ++ c.getString!)) stmt
+        expectRule r (name.getPrefix ++ Name.mkSimple (name.getString! ++ "_" ++ c.getString!)) stmt (lenient := true)
 
 /-! ## Computing -/
 

@@ -149,8 +149,18 @@ def pinUniverses (s : String) : CommandElabM String := do
   let a := s.toList.toArray
   let mut out := ""
   let mut i := 0
+  -- the rules a cast or a peel is given are names, bare
+  let mut inRules := false
   while i < a.size do
     let c := a[i]!
+    if out.endsWith "mumi_cast% [" || out.endsWith "mumi_peel [" then inRules := true
+    if inRules && c == ']' then inRules := false
+    if inRules && isId c && (i == 0 || !isId a[i-1]!) then
+      let mut j := i
+      while j < a.size && isId a[j]! do j := j + 1
+      out := out ++ String.mk (a.extract i j).toList
+      i := j
+      continue
     if isId c && (i == 0 || !isId a[i-1]!) then
       let mut j := i
       while j < a.size && isId a[j]! do j := j + 1
@@ -1343,10 +1353,17 @@ private def emitEquations (b : Block) (lower : Bool := false) : CommandElabM Uni
       let c := b.members[d.target]!.ctors[ci]!
       -- in lower mode a decode is its fields' by equation (`Mumi.IR.decode_roll`)
       let raws ← rawValues c
+      let decode := par (app (raw b.members[d.target]! ++ "." ++ c.name.toString ++ "_decode") (pArgs b ++ raws))
+      -- the decoders' equations: a clause at another decoder's value is cast along them
+      let eqs := String.intercalate ", " <| b.decoders.toList.flatMap fun d' =>
+        b.members[d'.target]!.ctors.toList.map fun c' => d'.name.toString ++ "_" ++ c'.name.toString
       let proof := if lower then
-          "congrArg (fun _ir_d => _ir_d." ++ outField j ++ ") " ++ par (app (raw b.members[d.target]! ++ "." ++ c.name.toString ++ "_decode") (pArgs b ++ raws))
+          "by first | exact congrArg (fun _ir_d => _ir_d." ++ outField j ++ ") " ++ decode ++
+            " | (apply eq_of_heq; refine HEq.trans (Mumi.IR.dcongrArg (fun (_ir_d : " ++ atParams b (sem b.members[d.target]!) ++ ") => _ir_d." ++ outField j ++ ") " ++ decode ++ ") ?_; mumi_peel [" ++ eqs ++ "])"
         else "rfl"
-      emit ("@[simp] theorem " ++ d.name.toString ++ "_" ++ c.name.toString ++ " " ++ ps ++ " " ++ (← fieldsDecl c.fields) ++ " : " ++ app d.name.toString (pArgs b ++ #[ctorApp b d.target ci (names c.fields)]) ++ " = " ++ par (← text d.clauses[ci]!) ++ " := " ++ proof)
+      let written ← text d.clauses[ci]!
+      let clause := if lower then "mumi_cast% [" ++ eqs ++ "] " ++ par written else written
+      emit ("@[simp] theorem " ++ d.name.toString ++ "_" ++ c.name.toString ++ " " ++ ps ++ " " ++ (← fieldsDecl c.fields) ++ " : " ++ app d.name.toString (pArgs b ++ #[ctorApp b d.target ci (names c.fields)]) ++ " = " ++ par clause ++ " := " ++ proof)
   let common := ps ++ " " ++ motiveDecls b ++ " " ++ (← minorDecls b true)
   let args := pArgs b ++ motiveArgs b ++ minorArgs b
   for i in [:b.members.size] do

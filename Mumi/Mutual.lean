@@ -523,6 +523,20 @@ private meta partial def computeProj (e : Expr) : MetaM (Option Expr) := do
           return (← unfoldSem args[info.numParams]).map fun y => mkAppN x.getAppFn (args.set info.numParams y)
         return none
       if isSem n then unfoldDefinition? x else return none
+  -- a description's evaluation at a literal tuple: the signature's, which reaches no stage engine
+  let struct? : Option Expr := match e with
+    | .proj _ _ x => some x
+    | _ => none
+  if let some x := struct? then
+    if x.getAppFn.isConstOf ``IR.Desc.eval then
+      let e' ← whnf e
+      return if e' == e then none else some e'
+  if e.getAppFn.isConst then
+    if let some info ← getProjectionFnInfo? e.getAppFn.constName! then
+      if let some x := e.getAppArgs[info.numParams]? then
+        if x.getAppFn.isConstOf ``IR.Desc.eval then
+          let e' ← whnf e
+          return if e' == e then none else some e'
   let some e' ← unfoldSem e | return none
   let e'' ← withReducible (whnf e')
   return if e'' == e then none else some e''
@@ -533,8 +547,10 @@ private meta def projAsApp (e : Expr) : MetaM Expr := do
   let .proj s i x := e | return e
   let some info := getStructureInfo? (← getEnv) s | return e
   let some f := info.getProjFn? i | return e
-  let xty ← whnfR (← inferType x)
-  let .const _ us := xty.getAppFn | return e
+  -- the structure's own type, its parameters read off it: past a decode's type, which names it
+  let xty ← whnf (← inferType x)
+  let .const h us := xty.getAppFn | return e
+  unless h == s do return e
   return mkAppN (mkConst f us) (xty.getAppArgs.push x)
 
 open Lean Meta in
