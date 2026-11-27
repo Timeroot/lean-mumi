@@ -423,6 +423,42 @@ at `fields` makes of `r`. -/
 private def graphStmt (c : Ctx) (m : Expr) (fields : Array Expr) (r : Expr) : MetaM Expr := do
   stmtFrom c m fields r (← instantiateForall (← inferType m) fields) (← kindsOf c.inp fields).toList #[]
 
+/-- `G idx (X.c fields) r = graphStmt …`, with its two sides: by the data recursor's rule at the
+constructor, `X.rec_c`, where it has one -- at the universe a block is written at, a recursion
+unfolds only by equation since the kernel renovation (lean4#13851) -- and by `rfl` where not. -/
+private def graphEqAt (c : Ctx) (s ci : Nat) (fields : Array Expr) (r : Expr) : MetaM (Expr × Expr × Expr) := do
+  let (idx, self) ← c.ctorAt s ci fields
+  let m := c.minorOf[s]![ci]!
+  let g := mkAppN (c.aux s "G") (idx.push self)
+  let lhs := mkApp g r
+  let rhs ← graphStmt c m fields r
+  let goal ← mkEq lhs rhs
+  let refl := mkApp2 (mkConst ``Eq.refl [1]) (mkSort .zero) lhs
+  let ctor := c.inp.members[s]!.ctors[ci]!
+  let rule := (c.inp.elim s "rec").appendAfter ("_" ++ ctor.getString!)
+  unless (← getEnv).contains rule do return (← mkExpectedTypeHint refl goal, lhs, rhs)
+  try
+    let ri ← getConstInfo rule
+    let prf := mkConst rule (← ri.levelParams.mapM fun _ => mkFreshLevelMVar)
+    let (ms, _, rty) ← forallMetaTelescope (← inferType prf)
+    let some (_, l, _) := rty.eq? | throwError "`{rule}` is no equation"
+    let some body ← withTransparency .all <| unfoldDefinition? g | throwError "`G` does not unfold"
+    unless ← withTransparency .all <| isDefEq l body.headBeta do throwError "`{rule}` is not at `G`"
+    let eq ← instantiateMVars (mkAppN prf ms)
+    if eq.hasMVar then throwError "`{rule}` at `G` leaves holes"
+    return (← mkExpectedTypeHint (← mkCongrFun eq r) goal, lhs, rhs)
+  catch _ => return (← mkExpectedTypeHint refl goal, lhs, rhs)
+
+/-- `h : G … (X.c fields) r` as `graphStmt …`. -/
+private def toGraph (c : Ctx) (s ci : Nat) (fields : Array Expr) (r h : Expr) : MetaM Expr := do
+  let (eq, lhs, rhs) ← graphEqAt c s ci fields r
+  return mkApp4 (mkConst ``Eq.mp [.zero]) lhs rhs eq h
+
+/-- `h : graphStmt …` as `G … (X.c fields) r`. -/
+private def ofGraph (c : Ctx) (s ci : Nat) (fields : Array Expr) (r h : Expr) : MetaM Expr := do
+  let (eq, lhs, rhs) ← graphEqAt c s ci fields r
+  return mkApp4 (mkConst ``Eq.mpr [.zero]) lhs rhs eq h
+
 /-- The predicate an existential of `stmtFrom` is over, at its first hypothesis. -/
 private def predAt (c : Ctx) (m : Expr) (fields : Array Expr) (r : Expr) (kd : Kind)
     (n : Name) (d body : Expr) (ks : List Kind) (acc : Array Expr) : MetaM Expr :=
@@ -676,11 +712,12 @@ private def Ctx.addUniq (c : Ctx) (scope q : Array Nat) : MetaM Unit := do
     let mty ← instantiateForall (← inferType m) fs
     let rty := mkAppN (c.motiveOf s) (idx.push self)
     withLocalDeclD `r rty fun r => withLocalDeclD `r' rty fun r' => do
-    let gr ← graphStmt c m fs r
-    let gr' ← graphStmt c m fs r'
-    withLocalDeclD `hr gr fun hr => withLocalDeclD `hr' gr' fun hr' => do
+    let g := mkAppN (c.aux s "G") (idx.push self)
+    withLocalDeclD `hr (mkApp g r) fun hr => withLocalDeclD `hr' (mkApp g r') fun hr' => do
     let goal ← mkEq r r'
-    let proof ← destructFrom c m fs r goal (fun _ _ _ _ => pure none) hr mty kinds.toList #[] #[] fun acc1 facts1 e1 => do
+    let gr ← toGraph c s ci fs r hr
+    let gr' ← toGraph c s ci fs r' hr'
+    let proof ← destructFrom c m fs r goal (fun _ _ _ _ => pure none) gr mty kinds.toList #[] #[] fun acc1 facts1 e1 => do
       -- the second, each value read at the first's
       let datas := (kinds.zipIdx.filter (·.1.isData)).map (·.2)
       let hook (kd : Kind) (d x fact : Expr) : MetaM (Option (Expr × Expr × Expr)) := do
@@ -693,7 +730,7 @@ private def Ctx.addUniq (c : Ctx) (scope q : Array Nat) : MetaM Unit := do
           | some (_, ih) => mkAppN ih dom
           | none => mkAppN (c.aux j "UNIQ") args
         return some (y, eq, fy)
-      destructFrom c m fs r' goal hook hr' mty kinds.toList #[] #[] fun _ _ e2 => do
+      destructFrom c m fs r' goal hook gr' mty kinds.toList #[] #[] fun _ _ e2 => do
         -- `r = m fs acc₁` and `r' = m fs acc₂`, the two the same but for proofs
         mkEqTrans e1 (← mkEqSymm e2)
     mkLambdaFVars #[r, r', hr, hr'] proof
@@ -735,7 +772,7 @@ private partial def proveG (c : Ctx) (known : Array (Expr × Expr)) (w : Expr) :
         else supplied := supplied.push (v, none)
       let given := supplied
       let idxRef ← IO.mkRef 0
-      return ← introFrom c f fs w (fun _ _ => do
+      return ← ofGraph c k ci fs w <| ← introFrom c f fs w (fun _ _ => do
           let n ← idxRef.get
           idxRef.set (n + 1)
           return given[n]!) mty kinds.toList #[]
@@ -912,14 +949,14 @@ private partial def Ctx.lemMinor (c : Ctx) (props : Array Nat) (j ci : Nat) (mty
             let m' := c.minorOf[s']![ci'']!
             let mty' ← instantiateForall (← inferType m') targs'
             let kinds' ← kindsOf c.inp targs'
-            return some (← destructFrom c m' targs' x goal (hookAt targs') fact mty' kinds'.toList #[] #[]
+            return some (← destructFrom c m' targs' x goal (hookAt targs') (← toGraph c s' ci'' targs' x fact) mty' kinds'.toList #[] #[]
               (fun acc' _ e' => do
                 let y := mkAppN m' (targs' ++ acc')
                 let ks ← known.get
                 let fy ← proveG c (ks.map fun (_, y', fy') => (y', fy')) y
                 kont (y, e', fy))
               (deeperAt targs'))
-          destructFrom c m targs v goal (hookAt targs) hv mty tkinds.toList #[] #[] (fun acc _ e => do
+          destructFrom c m targs v goal (hookAt targs) (← toGraph c s ci' targs v hv) mty tkinds.toList #[] #[] (fun acc _ e => do
             disp.modify (·.push (mkAppN m (targs ++ acc), some (← mkEqSymm e)))
             atIndex (n + 1)) (deeperAt targs)
       else
@@ -1086,7 +1123,7 @@ private def Ctx.addValue (c : Ctx) (scope : Array Nat) : MetaM Unit := do
       ty := body.instantiate1 v
     let val := mkAppN m (fs ++ supplied.map (·.1))
     let idxRef ← IO.mkRef 0
-    let gproof ← introFrom c m fs val (fun _ _ => do
+    let gproof ← ofGraph c s ci fs val <| ← introFrom c m fs val (fun _ _ => do
         let n ← idxRef.get
         idxRef.set (n + 1)
         return supplied[n]!) mty kinds.toList #[]
@@ -1226,7 +1263,7 @@ private def Ctx.addValueQ (c : Ctx) (scope : Array Nat) : MetaM Unit := do
       ty := body.instantiate1 v
     let val := mkAppN m (fs ++ supplied.map (·.1))
     let idxRef ← IO.mkRef 0
-    let gproof ← introFrom c m fs val (fun _ _ => do
+    let gproof ← ofGraph c s ci fs val <| ← introFrom c m fs val (fun _ _ => do
         let n ← idxRef.get
         idxRef.set (n + 1)
         return supplied[n]!) mty kinds.toList #[]

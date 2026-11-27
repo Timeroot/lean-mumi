@@ -55,6 +55,142 @@ open Lean Lean.Elab Lean.Elab.Command
 
 namespace Mumi
 
+open Lean Meta in
+/-- `e` with one definition unfolded where it computes first: under a projection, at the
+structure projected; else at its head. -/
+private meta partial def unfoldOnce (e : Expr) : MetaM (Option Expr) := do
+  let e := e.headBeta
+  if let .proj s i x := e then
+    return (← unfoldOnce x).map fun x => .proj s i x
+  let f := e.getAppFn
+  if let .const n _ := f then
+    if let some info ← getProjectionFnInfo? n then
+      let args := e.getAppArgs
+      if h : info.numParams < args.size then
+        if let some x ← unfoldOnce args[info.numParams] then
+          return some (mkAppN f (args.set info.numParams x))
+  withTransparency .all <| unfoldDefinition? e
+
+open Lean Meta in
+/-- In `cur`, an application of an eliminator `K` with a rule `K_short` that is an instance of the
+rule's left side: it, the rule there, and the rule's right side. -/
+private meta def ruledIn (cur : Expr) (short : String) : MetaM (Option (Expr × Expr × Expr)) := do
+  let env ← getEnv
+  let cands := cur.foldConsts #[] fun n acc => if env.contains (n.appendAfter ("_" ++ short)) then acc.push n else acc
+  for k in cands do
+    let rule := k.appendAfter ("_" ++ short)
+    let ri ← getConstInfo rule
+    let prf := mkConst rule (← ri.levelParams.mapM fun _ => mkFreshLevelMVar)
+    let (ms, _, rty) ← forallMetaTelescope (← inferType prf)
+    let some (_, l, r) := rty.eq? | continue
+    let some sub := cur.find? fun t => t.isAppOf k && t.getAppNumArgs == l.getAppNumArgs | continue
+    unless ← isDefEq l sub do continue
+    let eq ← instantiateMVars (mkAppN prf ms)
+    if eq.hasMVar then continue
+    return some (sub, eq, ← instantiateMVars r)
+  return none
+
+open Lean Meta in
+/-- `lhs = rhs`, where unfolding `lhs` meets an eliminator `K` at constructor `short` with a rule
+`K_short`: that subterm rewritten by it, and the rest `rfl`.  An eliminator published over the
+frontend's computes at a constructor as the frontend's does, which at the universe written is
+by its rule (the stage engine unfolds only by equation since the kernel renovation, lean4#13851). -/
+private meta def ruleThroughUnfolding (lhs rhs : Expr) (short : String) : MetaM Expr := do
+  let env ← getEnv
+  let mut cur := lhs
+  for _ in [:12] do
+    -- an eliminator with a rule at this constructor, applied in `cur`
+    let found ← ruledIn cur short
+    if let some (sub, eq, r) := found then
+      let body ← kabstract cur sub
+      let motive ← withLocalDeclD `z (← inferType sub) fun z => mkLambdaFVars #[z] (body.instantiate1 z)
+      let after := (body.instantiate1 r).headBeta
+      unless ← isDefEq after rhs do throwError "past `{sub.getAppFn}`'s rule, not the right side"
+      let step ← mkCongrArg motive eq
+      return ← mkExpectedTypeHint step (← mkEq lhs rhs)
+    let some next ← unfoldOnce cur | throwError "no eliminator with a rule at `{short}` in{indentExpr lhs}"
+    cur := next
+  throwError "no eliminator with a rule at `{short}` in{indentExpr lhs}"
+
+open Lean Meta in
+/-- `E_c : E … (c fields) = minor fields ihs` for a published data member's eliminator `E` (`X.rec`,
+`X.casesOn`) at each constructor, where it is not declared: by `rfl`, else through what it is built
+on (`ruleThroughUnfolding`).  A hypothesis at a field is the recursion there, by the `.rec` of the
+member whose motive it is at (`members`, in the motives' order); a constructor with a hypothesis at
+no member's motive is left without its rule. -/
+meta def addPublishedRules (members : Array Name) (mem : Name) (ctors : Array Name) (elim : Name) :
+    MetaM Unit := do
+  let some ei := (← getEnv).find? elim | return
+  let us := ei.levelParams.map mkLevelParam
+  for c in ctors do
+    let short := c.getString!
+    let name := elim.appendAfter ("_" ++ short)
+    if (← getEnv).contains name then continue
+    discard <| MultiuniverseInductive.attempt? `Mumi m!"no rule `{name}`" do
+      forallTelescope ei.type fun xs _ => do
+        let motives ← xs.filterM fun x => return (← x.fvarId!.getUserName).toString.startsWith "motive"
+        -- the minor premise at `c`, and the major: the last binder at the member
+        let mut minorAt? : Option Nat := none
+        let mut majorAt? : Option Nat := none
+        for i in [:xs.size] do
+          let ty ← inferType xs[i]!
+          let concl ← forallTelescope ty fun _ b => pure b
+          if concl.getAppFn.isFVar && motives.contains concl.getAppFn then
+            if let some a := concl.getAppArgs.back? then
+              if a.getAppFn.isConstOf c then minorAt? := some i
+          if ty.getAppFn.isConstOf mem then majorAt? := some i
+        -- what every member's recursor shares: through the last minor premise
+        let mut front := 0
+        for i in [:xs.size] do
+          let concl ← forallTelescope (← inferType xs[i]!) fun _ b => pure b
+          if concl.getAppFn.isFVar && motives.contains concl.getAppFn then front := i + 1
+        let some mi := minorAt? | throwError "no minor premise at `{c}`"
+        let some ma := majorAt? | throwError "no major premise"
+        let minor := xs[mi]!
+        forallTelescope (← inferType minor) fun ys _ => do
+          let mut fields := #[]
+          let mut margs := #[]
+          for y in ys do
+            -- at the values of the hypotheses before it
+            let yty := (← inferType y).replaceFVars (ys.extract 0 margs.size) margs
+            let atMotive ← forallTelescope yty fun _ b => pure (b.getAppFn.isFVar && motives.contains b.getAppFn)
+            unless atMotive do
+              fields := fields.push y
+              margs := margs.push y
+              continue
+            margs := margs.push <| ← forallTelescope yty fun dom b => do
+              let some k := motives.idxOf? b.getAppFn | throwError "a hypothesis at no motive"
+              let some m := members[k]? | throwError "a hypothesis at no member"
+              let recM := m ++ `rec
+              unless (← getEnv).contains recM do throwError "no `{recM}`"
+              -- the recursor past what is shared, at what the hypothesis' type says
+              let f := mkAppN (mkConst recM us) (xs.extract 0 front)
+              let (ms, _, rty) ← forallMetaTelescope (← inferType f)
+              unless ← isDefEq rty b do throwError "`{recM}` is not at the hypothesis"
+              mkLambdaFVars dom (← instantiateMVars (mkAppN f ms))
+          -- `c` at the parameters and the fields, and the indices its type gives
+          let cinfo ← getConstInfo c
+          let np := cinfo.type.getForallArity - fields.size
+          let capp := mkAppN (mkConst c (cinfo.levelParams.map mkLevelParam)) (xs.extract 0 np ++ fields)
+          let cty ← whnfR (← inferType capp)
+          let idx := cty.getAppArgs.extract np cty.getAppNumArgs
+          let ni := idx.size
+          let isIdx (i : Nat) : Bool := i < ma && i + ni ≥ ma
+          let args := xs.mapIdx fun i x =>
+            if i == ma then capp else if isIdx i then idx[i + ni - ma]! else x
+          let lhs := mkAppN (mkConst elim us) args
+          let rhs := mkAppN minor margs
+          let keep := (xs.toList.zipIdx.filter fun (_, i) => i != ma && !isIdx i).map (·.1) |>.toArray
+          let type ← mkForallFVars (keep ++ fields) (← mkEq lhs rhs)
+          let byRfl ← mkLambdaFVars (keep ++ fields) (← mkEqRefl lhs)
+          let env ← getEnv
+          try addDecl (.thmDecl { name, levelParams := ei.levelParams, type, value := byRfl })
+          catch _ =>
+            setEnv env
+            let v ← mkLambdaFVars (keep ++ fields) (← ruleThroughUnfolding lhs rhs short)
+            addDecl (.thmDecl { name, levelParams := ei.levelParams, type, value := v })
+          modifyEnv fun env => addProtected env name
+
 /--
 `inj` and `injEq` for the constructors of the data members an induction-recursion
 declared as definitions, read back through each member's `casesOn`. -/
@@ -79,6 +215,10 @@ meta def publishIRInjs (elems : Array Syntax) : CommandElabM Unit := do
       if (← getEnv).contains (mem ++ `rec) then
         discard <| MultiuniverseInductive.attempt? `Mumi m!"no `recOn` for `{mem}`" <|
           addMajorFirst np mem (mem ++ `rec) (mem ++ `recOn)
+      -- the published eliminators' rules, where they do not hold by `rfl`
+      let written := elems.filter (·[1].isOfKind ``Lean.Parser.Command.«inductive») |>.map (ns ++ ·[1][1][0].getId)
+      addPublishedRules written mem ctors (mem ++ `rec)
+      addPublishedRules written mem ctors (mem ++ `casesOn)
       discard <| MultiuniverseInductive.attempt? `Mumi m!"no rules for `{mem}.casesOn`" <|
         addCaseRulesOverCopies np mem ctors
       for c in ctors do
