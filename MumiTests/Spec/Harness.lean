@@ -49,8 +49,8 @@ were the restriction lifted:
   value of fails `inhabited`, which a test marks only where the type has none; and the code that
   runs is proven theirs (`proven`): unfolding the eliminators meets no unchecked
   `implemented_by`, only recursors' copies by structural recursion with `@[csimp]` lemmas;
-* no axiom in any of it, but `propext` in an `injEq` and `IR.mahlo` and `Quot.sound`
-  under `mumi.mahlo`.
+* no axiom in any of it, but `propext` in an `injEq` and `IR.mahlo`, `Quot.sound`,
+  `Classical.choice` (`Acc.rec'`'s unfolding, lean4#14892) and `propext` under `mumi.mahlo`.
 
 Types must agree up to definitional equality, binder names, annotations and
 universes exactly, and no internal name (`_ir_…`, `_nested…`, `nested_…`) may
@@ -972,7 +972,9 @@ private def ctorIdxRules (r : Run) (m : Member) (params : Array Expr) : TermElab
           let app := mkAppN (← mkConstWithLevelParams ctorName) (params ++ fields)
           let idx ← mkAppM (m.name ++ `ctorIdx) #[app]
           mkForallFVars (params ++ fields) (← mkEq idx (mkNatLit i))
-        kernelRfl stmt
+        -- by its rule, where the block is propositional
+        pure ((← kernelRfl stmt) || (← r.propositional.get) &&
+          (← holds stmt (Name.mkStr m.name s!"ctorIdx_{c[3].getId.getString!}")) == .simp)
       catch _ => pure false
     unless ok do problem r .ctorIndex m!"`{m.name}.ctorIdx` is not {i} at `{ctorName}` by `rfl`"
     i := i + 1
@@ -1969,7 +1971,8 @@ def specify (r : Run) (elems : Array Syntax) (sectionVars : Array Expr) (native 
   -- the axioms: none but `IR.mahlo` and `Quot.sound` under `mumi.mahlo` (`funext` derives the
   -- closure of the engine's flagged stages from the axiom's, `IR.model`), and `propext` in an `injEq`
   for c in (← r.checked.get).toList.eraseDups do
-    let allowed := (if upper then #[] else #[``IR.mahlo, ``Quot.sound]) ++ (if c.getString! == "injEq" then #[``propext] else #[])
+    -- `Acc.rec'`'s unfolding is by choice (lean4#14892), and the rules by `simp` take `propext`
+    let allowed := (if upper then #[] else #[``IR.mahlo, ``Quot.sound, ``Classical.choice, ``propext]) ++ (if c.getString! == "injEq" then #[``propext] else #[])
     let extra := (← collectAxioms c).filter (!allowed.contains ·)
     unless extra.isEmpty do problem r .axioms m!"`{c}` depends on axioms {extra.toList}"
 

@@ -2321,15 +2321,29 @@ private def emitEquation (b : Block) (name binders stmt : String) (nested := fal
         return
     trace[Mumi.ir] "not definitional here, skipped:\n{name} : {text}\n{e.toMessageData}"
 
+/-- `s` with each anonymous constructor in it cast by the equations `names` where it does not
+elaborate as it is (`mumi_cast%`): in lower mode a decoder is what its clause says only by its
+equation, and a clause may read one decoder's value at another's type. -/
+private partial def castAnonymous (names : String) (s : Syntax) : CommandElabM Syntax := do
+  let s ← match s with
+    | .node i k xs => pure (.node i k (← xs.mapM (castAnonymous names)))
+    | _ => pure s
+  if s.isOfKind ``Parser.Term.anonymousCtor then
+    parseTerm ("mumi_cast% [" ++ names ++ "] (" ++ (← text s) ++ ")")
+  else pure s
+
 private def emitEquations (b : Block) : CommandElabM Unit := do
   let ps ← paramsDecl b
   let (rules, _, _, _) ← nestedNames b
+  let decoderEqs := String.intercalate ", " <| b.decoders.toList.flatMap fun d =>
+    b.members[d.target]!.ctors.toList.map fun c => d.name.toString ++ "_" ++ c.name.toString
   for j in [:b.decoders.size] do
     let d := b.decoders[j]!
     for ci in [:b.members[d.target]!.ctors.size] do
       let c := b.members[d.target]!.ctors[ci]!
       let result ← c.pubResult.mapM text
-      emitEquation b (d.name.toString ++ "_" ++ c.name.toString) (ps ++ " " ++ (← fieldsDecl c)) (withParams b ("@" ++ d.name.toString) (result ++ #[ctorApp b d.target ci (fieldNames c)]) ++ " = " ++ par (← text d.clauses[ci]!)) (nested := true)
+      emitEquation b (d.name.toString ++ "_" ++ c.name.toString) (ps ++ " " ++ (← fieldsDecl c)) (withParams b ("@" ++ d.name.toString) (result ++ #[ctorApp b d.target ci (fieldNames c)]) ++ " = " ++
+        par (← text (← if b.lower then castAnonymous decoderEqs d.clauses[ci]! else pure d.clauses[ci]!))) (nested := true)
         (script := "simp only [" ++ d.name.toString ++ ", " ++ String.intercalate ", " (rules.toList.map toString) ++ "] <;> rfl")
   for i in dataMembers b do
     let scope := scope b i

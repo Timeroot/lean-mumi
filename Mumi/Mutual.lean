@@ -317,6 +317,66 @@ open Lean Elab Tactic in
   g.assign (← Meta.mkAuxTheorem ty (← Meta.mkEqRefl lhs))
   replaceMainGoal []
 
+/-- `mumi_cast% [r, …] e`: `e` where it elaborates; else `e` at the expected type with the
+equations `r, …` rewritten in it, cast back; else `e` as it is, cast along both types rewritten
+alike.  At the universe a block is written at, a decoder is what its clause says only by its
+equation (the stage engine is built by `Acc.rec'`, which since the kernel renovation,
+lean4#13851, unfolds only so): a clause that reads one decoder's value at another's type, as
+`El (Γ.ext A) B ⟨ρ, a⟩` reads a pair at `Env (Γ.ext A)`, is stated with such a cast, as a reader
+would write it.  An equation not yet declared is passed over. -/
+syntax (name := mumiCast) "mumi_cast% " "[" ident,* "] " term:max : term
+
+open Lean Elab Term Meta in
+@[term_elab mumiCast] meta def elabMumiCast : TermElab := fun stx expected? => do
+  let e := stx[4]
+  -- the expected type known first: what an unassigned part of it became would be whatever
+  -- Meta saw through, which the kernel need not
+  discard <| tryPostponeIfHasMVars expected? "mumi_cast%: the expected type is not known"
+  let some expected := expected? | return ← elabTerm e none
+  let expected ← instantiateMVars expected
+  let attempt {α} (k : TermElabM α) : TermElabM (Option α) := do
+    let s ← saveState
+    try some <$> withoutErrToSorry k
+    catch _ => s.restore; pure none
+  if let some v ← attempt do
+      let v ← elabTermEnsuringType e expected
+      synthesizeSyntheticMVarsNoPostponing
+      instantiateMVars v then
+    return v
+  let mut thms : SimpTheorems := {}
+  for id in stx[2].getSepArgs do
+    if let some (n, _) := (← resolveGlobalName id.getId).head? then
+      if (← getEnv).contains n then thms ← thms.addConst n
+  let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+  let normal (t : Expr) : TermElabM Simp.Result := do return (← Meta.simp (← instantiateMVars t) ctx).1
+  -- `v : α` to `β` along `h : α = β`, its ends given: inferred, they would be what Meta sees
+  -- through, which the kernel need not
+  let castAlong (α β h v : Expr) : TermElabM Expr := do
+    let u ← getLevel α
+    return mkApp4 (mkConst ``cast [u]) α β h v
+  let back (r : Simp.Result) (v : Expr) : TermElabM Expr := do
+    match r.proof? with
+    | none => return v
+    | some h =>
+      let u ← getLevel expected
+      castAlong r.expr expected (mkApp4 (mkConst ``Eq.symm [.succ u]) (mkSort u) expected r.expr h) v
+  let r ← normal expected
+  if let some v ← attempt do
+      let v ← elabTermEnsuringType e r.expr
+      synthesizeSyntheticMVarsNoPostponing
+      instantiateMVars v then
+    return ← back r v
+  let v ← elabTerm e none
+  synthesizeSyntheticMVarsNoPostponing
+  let v ← instantiateMVars v
+  let r' ← normal (← inferType v)
+  unless ← isDefEq r'.expr r.expr do
+    throwError "mumi_cast%: {indentExpr v}\nis not at{indentExpr expected}\nby the equations given"
+  let v ← match r'.proof? with
+    | none => pure v
+    | some h => castAlong (← inferType v) r'.expr h v
+  back r v
+
 /-- `elabMutualHeterogeneousCore`, then the recursors of what it declared given compiled
 companions (`Mumi.CompileRecursors`). -/
 @[command_elab Lean.Parser.Command.«mutual»]
