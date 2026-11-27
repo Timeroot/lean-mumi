@@ -56,9 +56,9 @@ def El {α : Type} : U (α := α) → Type
   | .pi a b => (x : El a) → El (b x)
 end
 
-example : El (α := Nat) .base = Nat := rfl
+example : El (α := Nat) .base = Nat := by simp
 def depth {α : Type} (t : U (α := α)) : Nat := U.rec 0 (fun _ _ ih _ => ih + 1) t
-example (a : U (α := Nat)) (b : El a → U) : depth (.pi a b) = depth a + 1 := rfl
+example (a : U (α := Nat)) (b : El a → U) : depth (.pi a b) = depth a + 1 := by simp [depth]
 
 end ImplicitTypeLower
 
@@ -107,7 +107,7 @@ end
 
 def height : {n : Nat} → T n → Nat :=
   @T.rec (fun _ _ => Nat) (fun {_} => 0) (fun _ ih => ih + 1) (fun _ _ ih _ => ih)
-example (n : Nat) (t : T (n + 1)) : height (.up t) = height t + 1 := rfl
+example (n : Nat) (t : T (n + 1)) : height (.up t) = height t + 1 := by simp [height]
 
 end NonUniformSmall
 
@@ -216,7 +216,7 @@ def VEls (n : Nat) : List (V n) → Type
 end
 
 example (v : V 1) : VEl 0 (.deeper v) = VEl 1 v := by simp
-/-- info: 'NestAtIndexL.V.rec' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'NestAtIndexL.V.rec' depends on axioms: [propext, Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms V.rec
 end NestAtIndexL

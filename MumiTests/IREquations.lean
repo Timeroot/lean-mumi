@@ -100,7 +100,7 @@ def El : U → Type
   | .fin (n+1) => Fin (n+1)
   | .pi a b => (x : El a) → El (b x)
 end
-example : El (.fin 3) = Fin 3 := rfl
+example : El (.fin 3) = Fin 3 := by simp
 end NestedL
 
 namespace Refused

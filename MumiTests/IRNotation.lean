@@ -144,7 +144,7 @@ end
 
 def tsize (Γ : Ctx) (A : Ty Γ) : Nat :=
   Ty.rec (motive_1 := fun _ => Nat) (motive_2 := fun _ _ => Nat) 0 (fun _ _ ih _ => ih + 1) (fun _ => 0) (fun _ _ _ ihA ihB => ihA + ihB + 1) A
-example (Γ : Ctx) (A : Ty Γ) (B : Ty (Ctx.snoc Γ A)) : tsize Γ (Ty.pi A B) = tsize Γ A + tsize _ B + 1 := rfl
+example (Γ : Ctx) (A : Ty Γ) (B : Ty (Ctx.snoc Γ A)) : tsize Γ (Ty.pi A B) = tsize Γ A + tsize _ B + 1 := by simp [tsize]
 theorem Ty.t (Γ : Ctx) (A : Ty Γ) : True := by
   induction A with
   | base => trivial

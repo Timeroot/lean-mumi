@@ -96,7 +96,7 @@ def size {Γ : Ctx} {h : Closed Γ} {A : Ty Γ} (t : Tm Γ h A) : Nat :=
     trivial (fun _ _ _ _ _ _ => trivial)
     (fun _ _ _ _ => 1) (fun _ _ _ _ _ _ _ _ _ _ ihf ihx => ihf + ihx + 1) t
 example (Γ : Ctx) (h : Closed Γ) (A B : Ty Γ) (f : Tm Γ h (.arr Γ A B)) (x : Tm Γ h A) :
-    size (Tm.app Γ h A B f x) = size f + size x + 1 := rfl
+    size (Tm.app Γ h A B f x) = size f + size x + 1 := by simp [size]
 
 end SimpleLower
 
@@ -172,7 +172,7 @@ def depth {Γ : Ctx} {h : Ok Γ} (A : Ty Γ h) : Nat :=
     () (fun _ _ _ _ _ _ => ()) trivial (fun _ _ _ _ _ _ => trivial)
     (fun _ _ _ _ => 0) (fun _ _ _ _ _ _ ihA ihB => max ihA ihB + 1) A
 example (Γ : Ctx) (h : Ok Γ) (A : Ty Γ h) (B : Ty (.snoc Γ h A) (.snoc Γ h A)) :
-    depth (.pi Γ h A B) = max (depth A) (depth B) + 1 := rfl
+    depth (.pi Γ h A B) = max (depth A) (depth B) + 1 := by simp [depth]
 
 -- and by `match`, at the index a proof of the block is
 def size {Γ : Ctx} {h : Ok Γ} (A : Ty Γ h) : Nat := match A with

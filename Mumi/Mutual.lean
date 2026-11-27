@@ -203,6 +203,9 @@ meta def addPublishedRules (members : Array Name) (mem : Name) (ctors : Array Na
             let v ← mkLambdaFVars (keep ++ fields) (← ruleThroughUnfolding lhs rhs short)
             addDecl (.thmDecl { name, levelParams := ei.levelParams, type, value := v })
           modifyEnv fun env => addProtected env name
+          -- `@[simp]`, as the frontend's own rules are
+          let simpAttr ← ofExcept <| getAttributeImpl (← getEnv) `simp
+          simpAttr.add name default .global
 
 /--
 `inj` and `injEq` for the constructors of the data members an induction-recursion

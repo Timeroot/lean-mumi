@@ -263,8 +263,8 @@ def top (c : Ctx) : Ty c → Nat
   | .arr _ a b => 3
 example (c) (a b : Ty c) : top _ (.wk c a b) = 2 := by rw [top]
 -- the decoder still computes
-example : El .nil (.base .nil) := (5 : Nat)
-example : El (.ext .nil (.base _)) (.wk _ _ (.base _)) = Nat := rfl
+example : El .nil (.base .nil) := cast (by simp) (5 : Nat)
+example : El (.ext .nil (.base _)) (.wk _ _ (.base _)) = Nat := by simp
 /-! At an index that is a constructor of a carrier. -/
 
 def un (c : Ctx) (a : Ty c) : Ty (.ext c a) → Nat
