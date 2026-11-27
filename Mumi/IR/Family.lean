@@ -1008,6 +1008,19 @@ private def sourceApp? (src : Array Source) (s : Syntax) : Option (Source × Arr
   let (h, ys) := unapp s
   if h.isIdent then (src.findRev? (·.name == h.getId)).map (·, ys) else none
 
+/-- The equations a raw constructor's decode is its piece by: `_at`, `_dec` at an indexed member,
+`_val` at another. -/
+private def decRules (b : Block) : Array String :=
+  (dataMembers b).flatMap fun i =>
+    let m := b.members[i]!
+    m.ctors.flatMap fun c => if indexed b i then
+        #[aux m.name ("_" ++ c.name.toString ++ "_at"), aux m.name ("_" ++ c.name.toString ++ "_dec")]
+      else #[valLemma m c]
+
+/-- `t` cast where it is stated at a piece and wanted at a raw constructor's decode, in lower mode. -/
+private def castToDecode (b : Block) (t : String) : String :=
+  if b.lower then par ("mumi_cast% [" ++ String.intercalate ", " (decRules b).toList ++ "] " ++ par t) else t
+
 mutual
 
 /-- `s` rewritten into the semantic world. -/
@@ -1124,7 +1137,7 @@ partial def instantiate (b : Block) (src : Array Source) (c : Ctor) (fargs : Arr
       unless isProofTarget b f.target do
         split := split.push v
         semArgs := semArgs.push v
-        rawArgs := rawArgs.push v
+        rawArgs := rawArgs.push (castToDecode b v)
   return (inner, pairs, split, semArgs, rawArgs)
 
 /-- The decoders' clauses at `X.c`, with the fields read as `ctx`/`pairs`. -/
@@ -1149,7 +1162,7 @@ partial def ctorPair (b : Block) (src : Array Source) (inner : Array Source) (pa
     -- its coherence is the constructor's `_at` lemma, proved once at variables:
     -- inline `rfl` would need the decode of a rolled term inside another to
     -- reduce, which the stage engine does not do
-    let coh := if m.indices.isEmpty then "" else withParams b (aux m.name ("_" ++ c.name.toString ++ "_at")) rawArgs
+    let coh := if m.indices.isEmpty then "" else castToDecode b (withParams b (aux m.name ("_" ++ c.name.toString ++ "_at")) rawArgs)
     return (par (withParams b (pieceName m c) semArgs ++ "._ir_val"),
       withParams b (rawName m ++ "." ++ c.name.toString) rawArgs, coh)
   -- the semantic halves of the conclusion's indices
@@ -2572,13 +2585,19 @@ private def triple (b : Block) (src : Array Source) (j : Nat) (t : Syntax) : Com
 the raw half, then the coherence when that carrier is indexed, for an index of
 carrier type; the value for a plain one. -/
 private def goodIdx (b : Block) (src : Array Source) (k : Nat) (args : Array Syntax) : CommandElabM (Array String) := do
+  -- in lower mode a decode of a raw constructor is its piece by equation only: what is stated at
+  -- the piece is cast to where a certificate is at the constructor (`mumi_cast%`)
+  let rules := String.intercalate ", " <| (dataMembers b).toList.flatMap fun i =>
+    let m := b.members[i]!
+    m.ctors.toList.map fun c => if indexed b i then aux m.name ("_" ++ c.name.toString ++ "_at") else valLemma m c
+  let cast (t : String) : String := if b.lower then par ("mumi_cast% [" ++ rules ++ "] " ++ par t) else t
   let mut out := #[]
   for (x, t) in b.members[k]!.indices.zip args do
     if let some (j, _) := x.member then
       let (_, r, c) ← triple b src j t
       out := out.push r
-      if indexed b j then out := out.push c
-    else out := out.push (← semText b src t)
+      if indexed b j then out := out.push (cast c)
+    else out := out.push (cast (← semText b src t))
   return out
 
 /-- The arity of carrier `k` in the raw world: the raw half of an index of
@@ -3107,7 +3126,7 @@ private def emitGood (b : Block) : CommandElabM Unit := do
     let arity := arity.map fun x => "{" ++ ((x.toSubstring.drop 1).dropRight 1).toString ++ "}"
     -- a constructor's index is its `_at` lemma's: a decode unfolds by equation
     let atLemmas := String.intercalate ", " (m.ctors.toList.map fun c => aux m.name ("_" ++ c.name.toString ++ "_at"))
-    emitL ("theorem " ++ goodName m ++ ".coh " ++ ps ++ " " ++ join arity ++ " {_ir_a : " ++ rawAt b k ++ "} (_ir_h : " ++ withParams b (goodName m) (names ++ #["_ir_a"]) ++ ") {_ir_s : " ++ iAt b k ++ "} (_ir_hs : " ++ iOfArity b k src ++ " = _ir_s) : " ++ decAt b k "_ir_a" ++ "._ir_at = _ir_s := by\n  subst _ir_hs; cases _ir_h <;> (try simp only [" ++ atLemmas ++ "]) <;> rfl")
+    emitL ("theorem " ++ goodName m ++ ".coh " ++ ps ++ " " ++ join arity ++ " {_ir_a : " ++ rawAt b k ++ "} (_ir_h : " ++ withParams b (goodName m) (names ++ #["_ir_a"]) ++ ") {_ir_s : " ++ iAt b k ++ "} (_ir_hs : " ++ iOfArity b k src ++ " = _ir_s) : " ++ decAt b k "_ir_a" ++ "._ir_at = _ir_s := by\n  subst _ir_hs; cases _ir_h <;> (try simp only [" ++ atLemmas ++ "]) <;> first | rfl | mumi_peel [" ++ String.intercalate ", " (decRules b).toList ++ "]")
 
 /-- Each data member's raw values are well-founded along their children
 (`Mumi.IR.Wf`) where certified: by the certificates' recursor into `Prop`, a
@@ -3219,7 +3238,10 @@ private def emitLowerPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandE
             -- (leaving `rfl` to close what it comes to: `simp` would do so by `propext`,
             -- and `conv` asks the unifier about these terms, which it cannot answer)
             -- in lower mode no decode of a constructor is definitional (lean4#13851)
-            let hs := if nested || b.lower then "(by repeat' (first | with_reducible rfl | with_reducible exact HEq.rfl | simp only [-eq_self, " ++
+            -- in lower mode by `mumi_peel`, which reaches no stage engine; `congr` and `rfl` would
+            let hs := if b.lower then "(by first | with_reducible rfl | mumi_peel [" ++
+                String.intercalate ", " (pubsems ++ decRules b).toList ++ "])"
+              else if nested then "(by repeat' (first | with_reducible rfl | with_reducible exact HEq.rfl | simp only [-eq_self, " ++
                 String.intercalate ", " pubsems.toList ++ "] | congr 1))" else "rfl"
             raw := raw.push (← lambda f.domain (withParams b (goodName b.members[j]! ++ ".coh") #[par v ++ ".property", hs]))
             unless f.hiddenArg do gargs := gargs.push raw.back!

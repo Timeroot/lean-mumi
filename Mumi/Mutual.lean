@@ -455,9 +455,12 @@ open Lean Elab Tactic in
   let some (_, lhs, _) := ty.eq? | throwError "ir_kernel_rfl: the goal is not an equation{indentExpr ty}"
   if ty.hasExprMVar then throwError "ir_kernel_rfl: the goal has metavariables{indentExpr ty}"
   -- the kernel asked here: an auxiliary theorem is checked later, past any `first` around this
-  let ty' ← Term.levelMVarToParam ty
+  -- over the goal's locals, as the auxiliary theorem is
+  let fvars := (← getLCtx).getFVars
+  let ty' ← Term.levelMVarToParam (← Meta.mkForallFVars fvars ty)
   let lps := (collectLevelParams {} ty').params.toList
-  let check := Declaration.thmDecl { name := `_ir_kernel_rfl_check, levelParams := lps, type := ty', value := ← Meta.mkEqRefl lhs }
+  let value ← Meta.mkLambdaFVars fvars (← Meta.mkEqRefl lhs)
+  let check := Declaration.thmDecl { name := `_ir_kernel_rfl_check, levelParams := lps, type := ty', value }
   unless (Kernel.Environment.addDecl (← getEnv).toKernelEnv (← getOptions) check) matches .ok _ do
     throwError "ir_kernel_rfl: the kernel does not take{indentExpr ty}\nby `rfl`"
   g.assign (← Meta.mkAuxTheorem ty (← Meta.mkEqRefl lhs))
@@ -513,6 +516,23 @@ private meta def projAsApp (e : Expr) : MetaM Expr := do
   return mkAppN (mkConst f us) (xty.getAppArgs.push x)
 
 open Lean Meta in
+/-- `e` with every projection written as its projection function applied: the form the rules'
+left sides are in, which `simp` matches. -/
+private meta def projsAsApps (e : Expr) : MetaM Expr :=
+  transform e (post := fun t => do
+    if t.isProj then return .done (← projAsApp t) else return .done t)
+
+open Lean Meta in
+/-- `e` rewritten by `rules`, its projections as applications first. -/
+private meta def simpBy (rules : Simp.Context) (e : Expr) : MetaM Simp.Result := do
+  let e' ← projsAsApps e
+  let r := (← Meta.simp e' rules).1
+  -- the step to applications is definitional
+  match r.proof? with
+  | none => return { expr := r.expr }
+  | some p => return { expr := r.expr, proof? := some (← mkExpectedTypeHint p (← mkEq e r.expr)) }
+
+open Lean Meta in
 /-- A proof of `HEq a b`, the two one value under casts, transports and reducible definitions:
 those peeled off either side, by their lemmas and never by the unifier, which past a decode
 reaches the stage engine and does not come back. -/
@@ -560,8 +580,8 @@ private meta partial def peelHEq (rules : Simp.Context) (a b : Expr) (fuel : Nat
     return ← mkHEqTrans (← peelHEq rules a b' (fuel - 1)) (← mkHEqSymm pb)
   -- the two at one type, and one normal form by the rules
   if ← withReducible (isDefEq (← inferType a) (← inferType b)) then
-    let ra := (← Meta.simp a rules).1
-    let rb := (← Meta.simp b rules).1
+    let ra := (← simpBy rules a)
+    let rb := (← simpBy rules b)
     -- the semantic pieces' projections computed throughout, which is definitional
     let norm (e : Expr) : MetaM Expr := transform e (post := fun t => do
       match ← computeProj t with
@@ -571,6 +591,29 @@ private meta partial def peelHEq (rules : Simp.Context) (a b : Expr) (fuel : Nat
       let pa ← ra.getProof
       let pb ← rb.getProof
       return ← mkHEqOfEq (← mkEqTrans pa (← mkEqSymm pb))
+  -- a projection's structure rewritten by the rules, the projection carried along: `simp` does
+  -- not rewrite there, the projection's type depending on it
+  let rewriteMajor (e : Expr) : MetaM (Option (Expr × Expr)) := do
+    let .const n _ := e.getAppFn | return none
+    let some info ← getProjectionFnInfo? n | return none
+    let args := e.getAppArgs
+    unless info.numParams + 1 == args.size do return none
+    let x := args[info.numParams]!
+    let r ← simpBy rules x
+    if r.expr == x then return none
+    let f ← withLocalDeclD `z (← inferType x) fun z => mkLambdaFVars #[z] (mkAppN e.getAppFn (args.set! info.numParams z))
+    return some (mkApp f r.expr |>.headBeta,
+      ← mkAppOptM ``Mumi.IR.dcongrArg #[none, none, some f, none, none, some (← r.getProof)])
+  if let some (a', pa) ← rewriteMajor a then
+    return ← mkHEqTrans pa (← peelHEq rules a' b (fuel - 1))
+  if let some (b', pb) ← rewriteMajor b then
+    return ← mkHEqTrans (← peelHEq rules a b' (fuel - 1)) (← mkHEqSymm pb)
+  -- else each side rewritten by the rules where they apply, and the two peeled again
+  let ra := (← simpBy rules a)
+  let rb := (← simpBy rules b)
+  if ra.expr != a || rb.expr != b then
+    let mid ← peelHEq rules ra.expr rb.expr (fuel - 1)
+    return ← mkHEqTrans (← mkHEqOfEq (← ra.getProof)) (← mkHEqTrans mid (← mkHEqSymm (← mkHEqOfEq (← rb.getProof))))
   match congrErr with
   | some m => throwError "mumi_peel: no layer to peel off{indentExpr a}\nor{indentExpr b}\nnor argument by argument: {m}"
   | none => throwError "mumi_peel: no layer to peel off{indentExpr a}\nor{indentExpr b}"
@@ -582,12 +625,12 @@ syntax (name := mumiPeel) "mumi_peel" (" [" ident,* "]")? : tactic
 open Lean Elab Tactic Meta in
 @[tactic mumiPeel] meta def evalMumiPeel : Tactic := fun stx => withMainContext do
   let g ← getMainGoal
-  let mut thms : SimpTheorems := {}
+  let mut thms : SimpTheorems ← ({} : SimpTheorems).addConst ``cast_eq
   if stx[1].getNumArgs > 0 then
     for id in stx[1][1].getSepArgs do
       if let some (n, _) := (← resolveGlobalName id.getId).head? then
         if (← getEnv).contains n then thms ← thms.addConst n
-  let rules ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+  let rules ← Simp.mkContext (config := { zetaDelta := true }) (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
   let ty ← whnfR (← instantiateMVars (← g.getType))
   if let some (_, a, _, b) := ty.heq? then
     g.assign (← mkExpectedTypeHint (← peelHEq rules a b) ty)
@@ -622,12 +665,13 @@ open Lean Elab Term Meta in
       synthesizeSyntheticMVarsNoPostponing
       instantiateMVars v then
     return v
-  let mut thms : SimpTheorems := {}
+  -- a cast between what has come to be one type is none
+  let mut thms : SimpTheorems ← ({} : SimpTheorems).addConst ``cast_eq
   for id in stx[2].getSepArgs do
     if let some (n, _) := (← resolveGlobalName id.getId).head? then
       if (← getEnv).contains n then thms ← thms.addConst n
-  let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
-  let normal (t : Expr) : TermElabM Simp.Result := do return (← Meta.simp (← instantiateMVars t) ctx).1
+  let ctx ← Simp.mkContext (config := { zetaDelta := true }) (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+  let normal (t : Expr) : TermElabM Simp.Result := do simpBy ctx (← instantiateMVars t)
   -- `v : α` to `β` along `h : α = β`, its ends given: inferred, they would be what Meta sees
   -- through, which the kernel need not
   let castAlong (α β h v : Expr) : TermElabM Expr := do
@@ -648,9 +692,13 @@ open Lean Elab Term Meta in
   let v ← elabTerm e none
   synthesizeSyntheticMVarsNoPostponing
   let v ← instantiateMVars v
-  let r' ← normal (← inferType v)
+  let vty ← inferType v
+  let r' ← normal vty
   unless ← isDefEq r'.expr r.expr do
-    throwError "mumi_cast%: {indentExpr v}\nis not at{indentExpr expected}\nby the equations given"
+    -- the two types one but for casts and transports inside them: by `mumi_peel`'s means
+    let some h ← attempt (do return ← mkEqOfHEq (← peelHEq ctx vty expected))
+      | throwError "mumi_cast%: {indentExpr v}\nis not at{indentExpr expected}\nby the equations given: the one is{indentExpr r'.expr}\nthe other{indentExpr r.expr}"
+    return ← castAlong vty expected h v
   let v ← match r'.proof? with
     | none => pure v
     | some h => castAlong (← inferType v) r'.expr h v
