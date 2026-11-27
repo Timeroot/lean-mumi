@@ -454,7 +454,146 @@ open Lean Elab Tactic in
   let ty ← instantiateMVars (← g.getType)
   let some (_, lhs, _) := ty.eq? | throwError "ir_kernel_rfl: the goal is not an equation{indentExpr ty}"
   if ty.hasExprMVar then throwError "ir_kernel_rfl: the goal has metavariables{indentExpr ty}"
+  -- the kernel asked here: an auxiliary theorem is checked later, past any `first` around this
+  let ty' ← Term.levelMVarToParam ty
+  let lps := (collectLevelParams {} ty').params.toList
+  let check := Declaration.thmDecl { name := `_ir_kernel_rfl_check, levelParams := lps, type := ty', value := ← Meta.mkEqRefl lhs }
+  unless (Kernel.Environment.addDecl (← getEnv).toKernelEnv (← getOptions) check) matches .ok _ do
+    throwError "ir_kernel_rfl: the kernel does not take{indentExpr ty}\nby `rfl`"
   g.assign (← Meta.mkAuxTheorem ty (← Meta.mkEqRefl lhs))
+  replaceMainGoal []
+
+open Lean Meta in
+/-- `e` a layer in, with `HEq e e'`: a cast's value (`cast_heq`), a transport's (its `_heq` lemma),
+or a reducible definition unfolded. -/
+private meta def peelOne (e : Expr) : MetaM (Option (Expr × Expr)) := do
+  let e ← instantiateMVars e
+  if e.isAppOfArity ``cast 4 then
+    let args := e.getAppArgs
+    return some (args[3]!, mkAppN (mkConst ``cast_heq e.getAppFn.constLevels!) args)
+  let .const n us := e.getAppFn | return none
+  let lemma := n.appendAfter "_heq"
+  if (← getEnv).contains lemma && (n.toString.endsWith "_tr") then
+    let args := e.getAppArgs
+    return some (args.back!, mkAppN (mkConst lemma us) args)
+  -- not a projection: congruence reads it as it is (`projAsApp`)
+  if (← getReducibilityStatus n) == .reducible && (← getProjectionFnInfo? n).isNone then
+    if let some e' ← unfoldDefinition? e then
+      return some (e'.headBeta, ← mkHEqRefl e)
+  return none
+
+open Lean Meta in
+/-- `e` with a projection of a semantic piece computed: the frontend's semantic definitions
+(`_ir_…_sem`) unfolded under projections, which reaches nothing of the stage engine. -/
+private meta partial def computeProj (e : Expr) : MetaM (Option Expr) := do
+  let isSem (n : Name) := n.components.any (·.toString.startsWith "_ir_") && n.toString.endsWith "_sem"
+  let rec unfoldSem (x : Expr) : MetaM (Option Expr) := do
+    match x with
+    | .proj s i y => return (← unfoldSem y).map (.proj s i ·)
+    | _ =>
+      let .const n _ := x.getAppFn | return none
+      if let some info ← getProjectionFnInfo? n then
+        let args := x.getAppArgs
+        if h : info.numParams < args.size then
+          return (← unfoldSem args[info.numParams]).map fun y => mkAppN x.getAppFn (args.set info.numParams y)
+        return none
+      if isSem n then unfoldDefinition? x else return none
+  let some e' ← unfoldSem e | return none
+  let e'' ← withReducible (whnf e')
+  return if e'' == e then none else some e''
+
+open Lean Meta in
+/-- A projection as its projection function applied, so that congruence sees its index. -/
+private meta def projAsApp (e : Expr) : MetaM Expr := do
+  let .proj s i x := e | return e
+  let some info := getStructureInfo? (← getEnv) s | return e
+  let some f := info.getProjFn? i | return e
+  let xty ← whnfR (← inferType x)
+  let .const _ us := xty.getAppFn | return e
+  return mkAppN (mkConst f us) (xty.getAppArgs.push x)
+
+open Lean Meta in
+/-- A proof of `HEq a b`, the two one value under casts, transports and reducible definitions:
+those peeled off either side, by their lemmas and never by the unifier, which past a decode
+reaches the stage engine and does not come back. -/
+private meta partial def peelHEq (rules : Simp.Context) (a b : Expr) (fuel : Nat := 64) : MetaM Expr := do
+  if fuel == 0 then throwError "mumi_peel: out of fuel"
+  if ← withReducible (isDefEq a b) then return ← mkHEqRefl a
+  let a ← projAsApp a
+  let b ← projAsApp b
+  -- through binders, the domains alike
+  match a, b with
+  | .forallE n d body bi, .forallE _ d' body' _ =>
+    if ← withReducible (isDefEq d d') then
+      let eq ← withLocalDecl n bi d fun x => do
+        mkLambdaFVars #[x] (← mkEqOfHEq (← peelHEq rules (body.instantiate1 x) (body'.instantiate1 x) (fuel - 1)))
+      return ← mkHEqOfEq (← mkAppM ``Mumi.IR.pi_congr #[eq])
+  | .lam n d body bi, .lam _ d' body' _ =>
+    if ← withReducible (isDefEq d d') then
+      let eq ← withLocalDecl n bi d fun x => do
+        mkLambdaFVars #[x] (← mkEqOfHEq (← peelHEq rules (body.instantiate1 x) (body'.instantiate1 x) (fuel - 1)))
+      return ← mkHEqOfEq (← mkFunExt eq)
+  | _, _ => pure ()
+  -- argument by argument, at one head
+  let mut congrErr : Option MessageData := none
+  if a.getAppFn.isConst && a.getAppFn == b.getAppFn && a.getAppNumArgs == b.getAppNumArgs && a.getAppNumArgs > 0 then
+    let attempt ← try some <$> do
+      let thm ← mkHCongrWithArity a.getAppFn a.getAppNumArgs
+      let mut args := #[]
+      for x in a.getAppArgs, y in b.getAppArgs, k in thm.argKinds do
+        let p ← peelHEq rules x y (fuel - 1)
+        let p ← if k == .eq then mkEqOfHEq p else pure p
+        args := args.push x |>.push y |>.push p
+      pure (mkAppN thm.proof args)
+      catch ex => do
+        congrErr := some ex.toMessageData
+        pure none
+    if let some p := attempt then return p
+  -- a semantic piece's projection computed
+  if let some a' ← computeProj a then
+    return ← mkHEqTrans (← mkHEqRefl a) (← peelHEq rules a' b (fuel - 1))
+  if let some b' ← computeProj b then
+    return ← mkHEqTrans (← peelHEq rules a b' (fuel - 1)) (← mkHEqRefl b')
+  if let some (a', pa) ← peelOne a then
+    return ← mkHEqTrans pa (← peelHEq rules a' b (fuel - 1))
+  if let some (b', pb) ← peelOne b then
+    return ← mkHEqTrans (← peelHEq rules a b' (fuel - 1)) (← mkHEqSymm pb)
+  -- the two at one type, and one normal form by the rules
+  if ← withReducible (isDefEq (← inferType a) (← inferType b)) then
+    let ra := (← Meta.simp a rules).1
+    let rb := (← Meta.simp b rules).1
+    -- the semantic pieces' projections computed throughout, which is definitional
+    let norm (e : Expr) : MetaM Expr := transform e (post := fun t => do
+      match ← computeProj t with
+      | some t' => return .visit t'
+      | none => return .done t)
+    if ← withReducible (isDefEq (← norm ra.expr) (← norm rb.expr)) then
+      let pa ← ra.getProof
+      let pb ← rb.getProof
+      return ← mkHEqOfEq (← mkEqTrans pa (← mkEqSymm pb))
+  match congrErr with
+  | some m => throwError "mumi_peel: no layer to peel off{indentExpr a}\nor{indentExpr b}\nnor argument by argument: {m}"
+  | none => throwError "mumi_peel: no layer to peel off{indentExpr a}\nor{indentExpr b}"
+
+/-- `mumi_peel` closes `HEq a b` or `a = b` where the two sides are one value under casts,
+transports (`X_tr`, with `X_tr_heq`) and reducible definitions. -/
+syntax (name := mumiPeel) "mumi_peel" (" [" ident,* "]")? : tactic
+
+open Lean Elab Tactic Meta in
+@[tactic mumiPeel] meta def evalMumiPeel : Tactic := fun stx => withMainContext do
+  let g ← getMainGoal
+  let mut thms : SimpTheorems := {}
+  if stx[1].getNumArgs > 0 then
+    for id in stx[1][1].getSepArgs do
+      if let some (n, _) := (← resolveGlobalName id.getId).head? then
+        if (← getEnv).contains n then thms ← thms.addConst n
+  let rules ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+  let ty ← whnfR (← instantiateMVars (← g.getType))
+  if let some (_, a, _, b) := ty.heq? then
+    g.assign (← mkExpectedTypeHint (← peelHEq rules a b) ty)
+  else if let some (_, a, b) := ty.eq? then
+    g.assign (← mkEqOfHEq (← peelHEq rules a b))
+  else throwError "mumi_peel: not an equation{indentExpr ty}"
   replaceMainGoal []
 
 /-- `mumi_cast% [r, …] e`: `e` where it elaborates; else `e` at the expected type with the

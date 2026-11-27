@@ -2199,6 +2199,30 @@ private def nestedNames (b : Block) : CommandElabM (Array Name × Array Name × 
     unfold := unfold.push (full d.name.toString)
   return (rules, unfold, trs, folds)
 
+/-- Closing an equation, or `HEq`, between terms that agree but for transports and casts: argument by
+argument, a transport or cast dropped under `HEq`, the indices by the rules `rules`. -/
+private def heqScript (b : Block) (rules : Array String) : String :=
+  let idx := b.members.toList.filter fun m => !m.prop && !m.indices.isEmpty
+  let trs := idx.flatMap fun m => [trName m ++ "_heq_iff", trName m ++ "_heq_iff'", pubSemName m]
+  let drop := "simp only [heq_self_iff_true, Mumi.IR.cast_heq_iff, Mumi.IR.heq_cast_iff" ++ String.join (trs.map (", " ++ ·)) ++ "]; done"
+  let vals := idx.map fun m => "refine Mumi.IR.dcongrArg (fun (_ir_d : " ++ atParams b (dName m) ++ ") => _ir_d._ir_val) ?_"
+  -- nothing here unfolds past reducible definitions but `congr`'s own steps: Meta's unifier is
+  -- kept off the stage engine, where it does not come back within any budget
+  "repeat' (first | with_reducible rfl | with_reducible exact HEq.rfl | (" ++ drop ++ ") | (apply eq_of_heq; " ++ drop ++
+    ")" ++ String.join (vals.map (" | " ++ ·)) ++ " | (simp only [-eq_self, " ++ String.intercalate ", " rules.toList ++
+    "]; done) | funext _ | refine Mumi.IR.pi_congr fun _ => ?_ | (apply eq_of_heq; congr 1) | congr 1)"
+
+/-- An `HEq` between two terms that are one value under transports and casts, the outer ones
+peeled a layer at a time on either side, by term: a goal stated over the encoding need not be
+type-correct to `rw`'s check, which does not unfold a carrier. -/
+private def peelScript (_b : Block) : String := "mumi_peel"
+
+/-- `HEq` between a constructor's piece at its raw fields' semantics and at its public ones, at
+member `m`: the pieces argument by argument, each the same but for transports and casts. -/
+private def pieceScript (b : Block) (m : Member) : String :=
+  "refine Mumi.IR.dcongrArg (fun (_ir_d : " ++ atParams b (dName m) ++ ") => _ir_d._ir_val) ?_; (try congr 1) <;> " ++
+    "(first | with_reducible rfl | (apply eq_of_heq; " ++ peelScript b ++ ") | " ++ peelScript b ++ ")"
+
 /-- A lower recursor's equation at a constructor: unfolded to the stage engine's recursion,
 which takes its step by equation (`Mumi.IR.inductionW_roll`). -/
 private def recScript (b : Block) (i : Nat) : String :=
@@ -2344,7 +2368,8 @@ private def emitEquations (b : Block) : CommandElabM Unit := do
       let result ← c.pubResult.mapM text
       emitEquation b (d.name.toString ++ "_" ++ c.name.toString) (ps ++ " " ++ (← fieldsDecl c)) (withParams b ("@" ++ d.name.toString) (result ++ #[ctorApp b d.target ci (fieldNames c)]) ++ " = " ++
         par (← text (← if b.lower then castAnonymous decoderEqs d.clauses[ci]! else pure d.clauses[ci]!))) (nested := true)
-        (script := "simp only [" ++ d.name.toString ++ ", " ++ String.intercalate ", " (rules.toList.map toString) ++ "] <;> rfl")
+        (script := "simp only [" ++ d.name.toString ++ ", " ++ String.intercalate ", " (rules.toList.map toString) ++ "] <;> first | mumi_peel [" ++ String.intercalate ", " (rules.toList.map toString) ++ "] | (" ++
+          heqScript b (rules.map toString) ++ ")")
   for i in dataMembers b do
     let scope := scope b i
     let common := ps ++ " " ++ (← motiveDecls b scope) ++ " " ++ (← minorDecls b true scope)
@@ -2818,6 +2843,9 @@ private def emitLowerSemantics (b : Block) (order : Array (Sum Nat Nat)) : Comma
       let atJ := semIdxNames b k |>.map ("_ir_j." ++ ·)
       emitL ("def " ++ trName m ++ " " ++ ps ++ " {_ir_i _ir_j : " ++ iAt b k ++ "} (_ir_h : _ir_i = _ir_j) (_ir_v : " ++ semAt b k atI ++ ") : " ++ semAt b k atJ ++ " := @Eq.rec " ++ par (iAt b k) ++ " _ir_i (fun _ir_j _ => " ++ semAt b k atJ ++ ") _ir_v _ir_j _ir_h")
       -- a decode's transport at an equal decode: a constructor's decode is its piece by equation
+      emitL ("theorem " ++ trName m ++ "_heq " ++ ps ++ " {_ir_i _ir_j : " ++ iAt b k ++ "} (_ir_h : _ir_i = _ir_j) (_ir_v : " ++ semAt b k atI ++ ") : HEq " ++ par (withParams b (trName m) #["_ir_h", "_ir_v"]) ++ " _ir_v := by subst _ir_h; rfl")
+      emitL ("theorem " ++ trName m ++ "_heq_iff " ++ ps ++ " {α : Sort _} {_ir_i _ir_j : " ++ iAt b k ++ "} (_ir_h : _ir_i = _ir_j) (_ir_v : " ++ semAt b k atI ++ ") (_ir_w : α) : HEq " ++ par (withParams b (trName m) #["_ir_h", "_ir_v"]) ++ " _ir_w ↔ HEq _ir_v _ir_w := by subst _ir_h; rfl")
+      emitL ("theorem " ++ trName m ++ "_heq_iff' " ++ ps ++ " {α : Sort _} {_ir_i _ir_j : " ++ iAt b k ++ "} (_ir_h : _ir_i = _ir_j) (_ir_v : " ++ semAt b k atI ++ ") (_ir_w : α) : HEq _ir_w " ++ par (withParams b (trName m) #["_ir_h", "_ir_v"]) ++ " ↔ HEq _ir_w _ir_v := by subst _ir_h; rfl")
       emitL ("theorem " ++ trName m ++ "_dec " ++ ps ++ " {_ir_d _ir_d' : " ++ atParams b (dName m) ++ "} (_ir_e : _ir_d = _ir_d') {_ir_j : " ++ iAt b k ++ "} (_ir_h : _ir_d._ir_at = _ir_j) : " ++ withParams b (trName m) #["_ir_h", "_ir_d._ir_val"] ++ " = " ++ withParams b (trName m) #["(_ir_e ▸ _ir_h)", "_ir_d'._ir_val"] ++ " := by subst _ir_e; rfl")
   -- one semantic value per constructor; a copy's first, which another's index may name
   -- (`A.pair (b : B [A.nil])`)
@@ -3041,6 +3069,8 @@ private def emitRawCtors (b : Block) (g : Nat) : CommandElabM Unit := do
       -- not `rfl` outright: `simp` would then rewrite by it definitionally,
       -- which at a nested instance the kernel cannot follow.  At an indexed member the two
       -- sides are at indices equal only by `_at`, and the statement is not made
+      if indexed b k then
+        emitL ("theorem " ++ aux m.name ("_" ++ c.name.toString ++ "_dec") ++ " " ++ ps ++ " " ++ join binders ++ " : " ++ decAt b k rolled ++ " = " ++ par (withParams b (pieceName m c) sems) ++ " := " ++ par (withParams b decode args))
       unless indexed b k do
         emitL ("theorem " ++ valLemma m c ++ " " ++ ps ++ " " ++ join binders ++ " : " ++ decAt b k rolled ++ "._ir_val = " ++ par (withParams b (pieceName m c) sems) ++ "._ir_val := Eq.trans (congrArg (fun _ir_d => _ir_d._ir_val) " ++ par (withParams b decode args) ++ ") rfl")
 
@@ -3218,7 +3248,10 @@ private def emitLowerPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandE
           if let some (j, args) := dataTarget b f then
             if foreign b k j then able := false
             let args := if f.pubArgs.size ≥ args.size then f.pubArgs else args
-            sems := sems.push (← lambda f.domain (app (pubSemName b.members[j]!) (pArgs b ++ (← args.mapM text) ++ #[applyDomain f.name.toString f.domain])))
+            let sem := app (pubSemName b.members[j]!) (pArgs b ++ (← args.mapM text) ++ #[applyDomain f.name.toString f.domain])
+            -- in lower mode at the index the piece wants only by the earlier rules: cast there
+            let sem := if b.lower && indexed b j then par ("mumi_cast% [" ++ String.intercalate ", " pubsems.toList ++ "] " ++ par sem) else sem
+            sems := sems.push (← lambda f.domain sem)
           else sems := sems.push f.name.toString
         if able then
           let name := aux m.name ("_" ++ c.name.toString ++ "_pubsem")
@@ -3229,7 +3262,9 @@ private def emitLowerPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandE
               par (withParams b (pieceName m c) sems) ++ "._ir_val := by " ++
               (if !b.lower then "ir_kernel_rfl"
                else if !indexed b k then "first | ir_kernel_rfl | exact " ++ par (withParams b (valLemma m c) raw)
-               else "first | ir_kernel_rfl | exact (" ++ withParams b (trName m ++ "_dec") #[par (withParams b (rawName m ++ "." ++ c.name.toString ++ "_decode") raw), "_"] ++ ").trans rfl"))
+               -- the transports and casts told apart by `HEq` only, the pieces compared argument by
+               -- argument; Meta's unifier is kept off the stage engine, where it does not come back
+               else "first | ir_kernel_rfl | (apply eq_of_heq; refine HEq.trans (" ++ withParams b (trName m ++ "_heq") #["_", "_"] ++ ") ?_; rw [" ++ withParams b (rawLemma m c) (fieldNames c) ++ ", " ++ withParams b (aux m.name ("_" ++ c.name.toString ++ "_dec")) raw ++ "]; " ++ pieceScript b m ++ ")"))
             pubsems := pubsems.push name
           catch e =>
             set saved

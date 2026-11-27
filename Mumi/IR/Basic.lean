@@ -158,6 +158,23 @@ theorem view_pack (i : (model sig).Level) (children : ∀ j, (model sig).lt j i 
       _root_.IR.Stage.raiseArgs sig (model sig).lt (sig s) args :=
   _root_.IR.Stage.view_pack sig (model sig).lt i children s args
 
+/-- A cast is the same value, to `HEq`. -/
+theorem cast_heq_iff {α β γ : Sort u} (h : α = β) (a : α) (b : γ) : HEq (cast h a) b ↔ HEq a b := by
+  subst h; rfl
+
+theorem heq_cast_iff {α β γ : Sort u} (h : α = β) (a : α) (b : γ) : HEq b (cast h a) ↔ HEq b a := by
+  subst h; rfl
+
+/-- A dependent function at equal arguments. -/
+theorem dcongrArg {α : Sort u} {β : α → Sort v} (f : (a : α) → β a) {a b : α} (h : a = b) :
+    HEq (f a) (f b) := by subst h; rfl
+
+/-- Function types equal at equal codomains. -/
+theorem pi_congr {α : Sort u} {β γ : α → Sort v} (h : ∀ a, β a = γ a) :
+    ((a : α) → β a) = ((a : α) → γ a) := by
+  have : β = γ := funext h
+  subst this; rfl
+
 /-- A function of a value and a proof about it, at an equal value: the proof carried along. -/
 theorem dcongr {α : Sort u} {P : α → Sort v} {β : Sort w} (f : (a : α) → P a → β) {x y : α} (h : x = y)
     (p : P x) : f x p = f y (h ▸ p) := by subst h; rfl
