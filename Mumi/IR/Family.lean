@@ -2199,6 +2199,12 @@ private def nestedNames (b : Block) : CommandElabM (Array Name × Array Name × 
     unfold := unfold.push (full d.name.toString)
   return (rules, unfold, trs, folds)
 
+/-- A lower recursor's equation at a constructor: unfolded to the stage engine's recursion,
+which takes its step by equation (`Mumi.IR.inductionW_roll`). -/
+private def recScript (b : Block) (i : Nat) : String :=
+  "unfold " ++ elimName b b.members[i]! "rec" ++ "; unfold " ++ indName b (groupOf b i) ++
+    "; erw [Mumi.IR.inductionW_roll]; rfl"
+
 /-- An equation that is `rfl` where the encoding reduces.  One universe up it
 is stated as a theorem and elaborated as any other.  At the universe the block
 is written at, Meta's unifier is handed only the statement: the proof `Eq.refl`
@@ -2212,7 +2218,7 @@ depth; the kernel's definitional check is cached on the shared graph and takes
 milliseconds.  An equation the kernel rejects -- a constructor whose conclusion
 nests a constructor inside another -- is skipped and reported, rather than
 failing the block. -/
-private def emitEquation (b : Block) (name binders stmt : String) (nested := false) (via := "") : CommandElabM Unit := do
+private def emitEquation (b : Block) (name binders stmt : String) (nested := false) (via := "") (script := "") : CommandElabM Unit := do
   unless b.lower do
     return ← emit ("@[simp] theorem " ++ name ++ " " ++ binders ++ " : " ++ stmt ++ " := rfl")
   let text ← pinUniverses (if binders.trimAscii.toString.isEmpty then stmt else "∀ " ++ binders ++ ", " ++ stmt)
@@ -2241,6 +2247,30 @@ private def emitEquation (b : Block) (name binders stmt : String) (nested := fal
     emit ("attribute [simp] " ++ declName.toString)
   catch e =>
     set saved
+    -- since the kernel renovation (lean4#13851) a stage unfolds by equation: by `script`
+    unless script.isEmpty do
+      try
+        let .ok tac := Parser.runParserCategory (← getEnv) `tactic ("(intros; " ++ script ++ ")") | throwError "bad script"
+        withEnableInfoTree false <| liftTermElabM <| Term.withoutErrToSorry do
+          let ty ← Term.elabType stx
+          Term.synthesizeSyntheticMVarsNoPostponing
+          let ty ← instantiateMVars ty
+          if ty.hasSorry then throwError "the statement does not elaborate"
+          let seq : TSyntax ``Lean.Parser.Tactic.tacticSeq ← `(Lean.Parser.Tactic.tacticSeq| $(⟨tac⟩):tactic)
+          let val ← Term.elabTermEnsuringType (← `(by $seq)) ty
+          Term.synthesizeSyntheticMVarsNoPostponing
+          let val ← instantiateMVars val
+          if val.hasMVar || val.hasSorry then throwError "the script did not prove it"
+          let lps ← match sortDeclLevelParams levelNames [] (collectLevelParams {} ty).params with
+            | .ok lps => pure lps
+            | .error e => throwError e
+          addDecl (.thmDecl { name := declName, levelParams := lps, type := ty, value := val })
+        emit ("attribute [simp] " ++ declName.toString)
+        trace[Mumi.ir] "by its script: {name}"
+        return
+      catch e' =>
+        set saved
+        trace[Mumi.ir] "not by its script either:\n{script}\n{e'.toMessageData}"
     -- an equation the block proved of the same terms, which `via` applies at the binders:
     -- the kernel sees that it states this one
     unless via.isEmpty do
@@ -2293,12 +2323,14 @@ private def emitEquation (b : Block) (name binders stmt : String) (nested := fal
 
 private def emitEquations (b : Block) : CommandElabM Unit := do
   let ps ← paramsDecl b
+  let (rules, _, _, _) ← nestedNames b
   for j in [:b.decoders.size] do
     let d := b.decoders[j]!
     for ci in [:b.members[d.target]!.ctors.size] do
       let c := b.members[d.target]!.ctors[ci]!
       let result ← c.pubResult.mapM text
       emitEquation b (d.name.toString ++ "_" ++ c.name.toString) (ps ++ " " ++ (← fieldsDecl c)) (withParams b ("@" ++ d.name.toString) (result ++ #[ctorApp b d.target ci (fieldNames c)]) ++ " = " ++ par (← text d.clauses[ci]!)) (nested := true)
+        (script := "simp only [" ++ d.name.toString ++ ", " ++ String.intercalate ", " (rules.toList.map toString) ++ "] <;> rfl")
   for i in dataMembers b do
     let scope := scope b i
     let common := ps ++ " " ++ (← motiveDecls b scope) ++ " " ++ (← minorDecls b true scope)
@@ -2312,6 +2344,7 @@ private def emitEquations (b : Block) : CommandElabM Unit := do
           ihs := ihs.push (← lambda f.domain (app ("@" ++ elimName b b.members[j]! "rec") (args ++ idx ++ #[applyDomain f.name.toString f.domain])))
       let result ← c.pubResult.mapM text
       emitEquation b (elimName b b.members[i]! "rec" ++ "_" ++ c.name.toString) (common ++ " " ++ (← fieldsDecl c)) (app ("@" ++ elimName b b.members[i]! "rec") (args ++ result ++ #[ctorApp b i ci (fieldNames c)]) ++ " = " ++ app ("@" ++ minor b i ci) (fieldNames c ++ ihs))
+        (script := recScript b i)
     let m := b.members[i]!
     let idx := pubIdxNames b i
     emitDef "@[elab_as_elim] " (elimName b m "recOn" ++ " " ++ (← pubParamsDecl b) ++ " " ++ (← motiveDecls b scope) ++ " " ++ (← pubArity b i (implicit := true)) ++ " (_ir_self : " ++ typeAt b i idx ++ ") " ++ (← minorDecls b true scope) ++ " : " ++ app (motive b i) (idx ++ #["_ir_self"]) ++ " := " ++ app ("@" ++ elimName b m "rec") (args ++ idx ++ #["_ir_self"]))
@@ -2385,6 +2418,7 @@ private def emitSolo (b : Block) : CommandElabM Unit := do
       let c := m.ctors[ci]!
       let result ← c.pubResult.mapM text
       emitEquation b (elimName b m "casesOn" ++ "_" ++ c.name.toString) (ps ++ " " ++ mot ++ " " ++ join minors ++ " " ++ (← fieldsDecl c)) (app ("@" ++ elimName b m "casesOn") (pArgs b ++ #["motive"] ++ result ++ #[ctorApp b i ci (fieldNames c)] ++ minorNames) ++ " = " ++ app ("@" ++ minor b i ci) (fieldNames c))
+        (script := "unfold " ++ elimName b m "casesOn" ++ "; " ++ recScript b i)
 
 /-! ## Lower mode: the carrier at `Type u`
 
@@ -2769,6 +2803,8 @@ private def emitLowerSemantics (b : Block) (order : Array (Sum Nat Nat)) : Comma
       let atI := semIdxNames b k |>.map ("_ir_i." ++ ·)
       let atJ := semIdxNames b k |>.map ("_ir_j." ++ ·)
       emitL ("def " ++ trName m ++ " " ++ ps ++ " {_ir_i _ir_j : " ++ iAt b k ++ "} (_ir_h : _ir_i = _ir_j) (_ir_v : " ++ semAt b k atI ++ ") : " ++ semAt b k atJ ++ " := @Eq.rec " ++ par (iAt b k) ++ " _ir_i (fun _ir_j _ => " ++ semAt b k atJ ++ ") _ir_v _ir_j _ir_h")
+      -- a decode's transport at an equal decode: a constructor's decode is its piece by equation
+      emitL ("theorem " ++ trName m ++ "_dec " ++ ps ++ " {_ir_d _ir_d' : " ++ atParams b (dName m) ++ "} (_ir_e : _ir_d = _ir_d') {_ir_j : " ++ iAt b k ++ "} (_ir_h : _ir_d._ir_at = _ir_j) : " ++ withParams b (trName m) #["_ir_h", "_ir_d._ir_val"] ++ " = " ++ withParams b (trName m) #["(_ir_e ▸ _ir_h)", "_ir_d'._ir_val"] ++ " := by subst _ir_e; rfl")
   -- one semantic value per constructor; a copy's first, which another's index may name
   -- (`A.pair (b : B [A.nil])`)
   for k in (ctorOrder b).filter (!b.members[·]!.prop) do
@@ -3177,7 +3213,9 @@ private def emitLowerPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandE
             emitL ("theorem " ++ name ++ " " ++ ps ++ " " ++ (← fieldsDecl c) ++ " : " ++
               app (pubSemName m) (pArgs b ++ result ++ #[ctorApp b k ci (fieldNames c)]) ++ " = " ++
               par (withParams b (pieceName m c) sems) ++ "._ir_val := by " ++
-              (if b.lower && !indexed b k then "first | ir_kernel_rfl | exact " ++ par (withParams b (valLemma m c) raw) else "ir_kernel_rfl"))
+              (if !b.lower then "ir_kernel_rfl"
+               else if !indexed b k then "first | ir_kernel_rfl | exact " ++ par (withParams b (valLemma m c) raw)
+               else "first | ir_kernel_rfl | exact (" ++ withParams b (trName m ++ "_dec") #[par (withParams b (rawName m ++ "." ++ c.name.toString ++ "_decode") raw), "_"] ++ ").trans rfl"))
             pubsems := pubsems.push name
           catch e =>
             set saved
