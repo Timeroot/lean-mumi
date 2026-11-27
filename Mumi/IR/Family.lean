@@ -6347,6 +6347,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
       eqs := eqs.push name
       let result ← c.pubResult.mapM fun a => do return par (← text a)
       emitEquation b name (ps ++ " " ++ (← fieldsDecl c)) (at_ (C ++ ".toOrig") (result ++ #[ctorApp b k ci (fieldNames c)]) ++ " = " ++ (← dc (ctorApp b k ci conv)))
+        (script := "mumi_rule " ++ c.name.toString)
     -- the round trips; an inner copy's are already there
     let inner := (order.extract 0 ((order.idxOf? i).getD 0)).toList
     let there := inner.map fun i' => copyName i' ++ ".toOrig_ofOrig"
@@ -6777,9 +6778,12 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     if fibre && !(heldAt j).isEmpty then return untypedLambda binders (← fibreCase j ci motiveName base conv table)
     -- lifted, once moved to the copy-typed fields themselves
     let lift (v : String) := if fibre && ihs then upV v else v
-    if (copyOf j).isSome then return untypedLambda binders (lift base)
+    -- in lower mode a copy's `toOrig` is its original's at a constructor only by its rule
+    let toOrigCast (v : String) : String :=
+      if b.lower then par ("mumi_cast% [" ++ String.intercalate ", " toOrigEqs.toList ++ "] " ++ par v) else v
+    if (copyOf j).isSome then return untypedLambda binders (toOrigCast (lift base))
     let copies := (Array.range c.fields.size).filter fun x => (copyField c.fields[x]!).isSome
-    if copies.isEmpty then return untypedLambda binders (lift base)
+    if copies.isEmpty then return untypedLambda binders (toOrigCast (lift base))
     -- transported along `ofOrig (toOrig x) = x`, one copy-typed field at a time
     let result ← c.pubResult.mapM text
     -- a field at a held member over one copy-typed field (`b : B v`): the case has it cast to
@@ -6826,7 +6830,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
           continue
       let fam := "(fun _ir_y => " ++ app motiveName (result ++ #[ctorApp b j ci args]) ++ ")"
       v := "(cast (congrArg " ++ fam ++ " " ++ (← across ".ofOrig_toOrig" i' f) ++ ") " ++ v ++ ")"
-    return untypedLambda binders (lift v)
+    return untypedLambda binders (toOrigCast (lift v))
   let mut minorsC := #[]
   for j in internal do
     for ci in [:b.members[j]!.ctors.size] do
@@ -7012,7 +7016,9 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
         steps := steps ++ #["have _ir_E_" ++ f.name.toString ++ " := " ++ (← across ".toOrig_ofOrig" i' f),
           "have _ir_H_" ++ f.name.toString ++ " := " ++ h]
       -- argument by argument: a copy-typed field by its round trip, its hypothesis by the agreement
-      steps := steps.push "congr 1 <;> first | rfl | assumption | exact HEq.rfl"
+      -- a minor premise cast by the copies' `toOrig` rules in lower mode: `HEq` to itself
+      steps := steps.push ("congr 1 <;> first | rfl | assumption | exact HEq.rfl | exact cast_heq _ _ | exact (cast_heq _ _).symm | mumi_peel [" ++
+        String.intercalate ", " toOrigEqs.toList ++ "]")
       -- every field named, the implicit ones by `@`
       let at? := if (c.fields.extract (nIdx k) c.fields.size).all (·.info == .default) then "" else "@"
       alts := alts.push ("  | " ++ at? ++ c.name.toString ++ " " ++ join (origFields k c) ++ " " ++ join (own.map fun f => "_ir_ihI_" ++ f.name.toString) ++
@@ -7088,7 +7094,9 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
           String.join (f.domain.toList.map fun x => "Mumi.hfunext fun " ++ x.name.toString ++ " => ") ++ h
         steps := steps ++ #["have _ir_E_" ++ f.name.toString ++ " := " ++ (← across ".toOrig_ofOrig" i' f),
           "have _ir_H_" ++ f.name.toString ++ " := " ++ h]
-      steps := steps.push "congr 1 <;> first | rfl | assumption | exact HEq.rfl"
+      -- a minor premise cast by the copies' `toOrig` rules in lower mode: `HEq` to itself
+      steps := steps.push ("congr 1 <;> first | rfl | assumption | exact HEq.rfl | exact cast_heq _ _ | exact (cast_heq _ _).symm | mumi_peel [" ++
+        String.intercalate ", " toOrigEqs.toList ++ "]")
       let name := recOf k ++ "_" ++ (← dc c.name.toString)
       emit ("theorem " ++ name ++ " " ++ eqBinders ++ " " ++ (← dc (← fieldsDecl c)) ++ " : " ++ lhs ++ " = " ++ rhs ++
         " := by\n  " ++ String.intercalate "\n  " steps.toList)

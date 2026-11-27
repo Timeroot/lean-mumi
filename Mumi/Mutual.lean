@@ -112,6 +112,19 @@ private meta def ruleThroughUnfolding (lhs rhs : Expr) (short : String) : MetaM 
     cur := next
   throwError "no eliminator with a rule at `{short}` in{indentExpr lhs}"
 
+/-- `mumi_rule c` closes `lhs = rhs` where unfolding `lhs` meets an eliminator with a rule at
+constructor `c` (`K_c`), the rest being definitional: an equation of something defined by a
+recursion, at the universe written, where the recursion unfolds only by its rules. -/
+syntax (name := mumiRule) "mumi_rule " ident : tactic
+
+open Lean Elab Tactic Meta in
+@[tactic mumiRule] meta def evalMumiRule : Tactic := fun stx => withMainContext do
+  let g ← getMainGoal
+  let ty ← instantiateMVars (← g.getType)
+  let some (_, lhs, rhs) := ty.eq? | throwError "mumi_rule: not an equation{indentExpr ty}"
+  g.assign (← ruleThroughUnfolding lhs rhs stx[1].getId.toString)
+  replaceMainGoal []
+
 open Lean Meta in
 /-- `E_c : E … (c fields) = minor fields ihs` for a published data member's eliminator `E` (`X.rec`,
 `X.casesOn`) at each constructor, where it is not declared: by `rfl`, else through what it is built
@@ -479,6 +492,11 @@ private meta def peelOne (e : Expr) : MetaM (Option (Expr × Expr)) := do
   if (← getEnv).contains lemma && (n.toString.endsWith "_tr") then
     let args := e.getAppArgs
     return some (args.back!, mkAppN (mkConst lemma us) args)
+  -- a published recursor: a definition over the frontend's, which reaches no stage engine
+  if let .str _ s := n then
+    if (s == "rec" || s.startsWith "rec_") && ((← getEnv).find? n).any (·.isDefinition) then
+      if let some e' ← unfoldDefinition? e then
+        return some (e'.headBeta, ← mkHEqRefl e)
   -- not a projection: congruence reads it as it is (`projAsApp`)
   if (← getReducibilityStatus n) == .reducible && (← getProjectionFnInfo? n).isNone then
     if let some e' ← unfoldDefinition? e then
@@ -539,6 +557,14 @@ reaches the stage engine and does not come back. -/
 private meta partial def peelHEq (rules : Simp.Context) (a b : Expr) (fuel : Nat := 64) : MetaM Expr := do
   if fuel == 0 then throwError "mumi_peel: out of fuel"
   if ← withReducible (isDefEq a b) then return ← mkHEqRefl a
+  -- a hypothesis that says so
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let t ← instantiateMVars d.type
+    if let some (_, x, _, y) := t.heq? then
+      if (← withReducible (isDefEq x a)) && (← withReducible (isDefEq y b)) then return d.toExpr
+    if let some (_, x, y) := t.eq? then
+      if (← withReducible (isDefEq x a)) && (← withReducible (isDefEq y b)) then return ← mkHEqOfEq d.toExpr
   let a ← projAsApp a
   let b ← projAsApp b
   -- through binders, the domains alike
@@ -556,7 +582,7 @@ private meta partial def peelHEq (rules : Simp.Context) (a b : Expr) (fuel : Nat
   | _, _ => pure ()
   -- argument by argument, at one head
   let mut congrErr : Option MessageData := none
-  if a.getAppFn.isConst && a.getAppFn == b.getAppFn && a.getAppNumArgs == b.getAppNumArgs && a.getAppNumArgs > 0 then
+  if (a.getAppFn.isConst || a.getAppFn.isFVar) && a.getAppFn == b.getAppFn && a.getAppNumArgs == b.getAppNumArgs && a.getAppNumArgs > 0 then
     let attempt ← try some <$> do
       let thm ← mkHCongrWithArity a.getAppFn a.getAppNumArgs
       let mut args := #[]
@@ -630,6 +656,11 @@ open Lean Elab Tactic Meta in
     for id in stx[1][1].getSepArgs do
       if let some (n, _) := (← resolveGlobalName id.getId).head? then
         if (← getEnv).contains n then thms ← thms.addConst n
+  -- the equations among the hypotheses too: an induction's, say
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    if (← instantiateMVars d.type).isAppOfArity ``Eq 3 then
+      thms ← thms.add (.fvar d.fvarId) #[] d.toExpr
   let rules ← Simp.mkContext (config := { zetaDelta := true }) (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
   let ty ← whnfR (← instantiateMVars (← g.getType))
   if let some (_, a, _, b) := ty.heq? then
