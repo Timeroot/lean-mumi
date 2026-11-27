@@ -176,7 +176,9 @@ what the tactics run on.  `Pos.rec` is the block's one recursion, into `Prop`. -
 namespace Large
 set_option mumi.mahlo false
 
-mumi_spec
+-- `Pos.mk` is a theorem, which since the kernel renovation is not unfolded for an iota rule
+-- (`MumiTests.KernelRenovation`): `Wit` computes at it by its rule
+mumi_spec (simp := [Wit_mk])
 mutual
 inductive U : Type where
   | nat : U
@@ -254,7 +256,11 @@ def El : U → Type
   | .boxed a h => El a
 end
 
-noncomputable def count (a : U) (h : Fin' a) : Nat := Fin'.induct (motive := fun _ _ => Nat) (fun _ _ _ => 0) h
+-- `Fin'` is recursive, as `Acc` is: since the kernel renovation (lean4#13851) it does not
+-- eliminate into `Type`, as `Acc` does not
+/-- error: Unknown constant `LargeAcc.Fin'.induct` -/
+#guard_msgs in
+#check @Fin'.induct
 
 end LargeAcc
 
@@ -455,10 +461,11 @@ def El : U → Type
   | .pi a b _ => (x : El a) → El (b x)
 end
 
-example {motive : (a : U) → Good a → Type}
-    (mk : (a : U) → (h : Good a) → motive a h → motive a (.mk a h)) (a : U) (h : Good a) :
-    Good.induct (motive := motive) mk (.mk a h) = mk a h (Good.induct (motive := motive) mk h) :=
-  Good.induct_mk ..
+-- a recursive proposition does not eliminate into `Type` since the kernel renovation
+-- (lean4#13851), as Lean's own do not: there is no `Good.induct`
+/-- error: Unknown constant `LargeAtOwnIndex.Good.induct` -/
+#guard_msgs in
+#check @Good.induct
 
 end LargeAtOwnIndex
 
@@ -478,10 +485,11 @@ def El : U → Type
   | .pi a b _ => (x : El a) → El (b x)
 end
 
-example {motive : (a : U) → Good a → Type}
-    (mk : (a : U) → (h : Good a) → motive a h → motive a (.mk a h)) (a : U) (h : Good a) :
-    Good.induct (motive := motive) mk (.mk a h) = mk a h (Good.induct (motive := motive) mk h) :=
-  Good.induct_mk ..
+-- a recursive proposition does not eliminate into `Type` since the kernel renovation
+-- (lean4#13851), as Lean's own do not: there is no `Good.induct`
+/-- error: Unknown constant `LargeAtOwnIndexLower.Good.induct` -/
+#guard_msgs in
+#check @Good.induct
 
 end LargeAtOwnIndexLower
 
@@ -535,12 +543,11 @@ def El : U → Type
   | .suc a _ => El a
 end
 
-example {motive : (a b : U) → Good a b → Type}
-    (mk : (a : U) → (k h : Good a a) → motive a a k → motive a a h → motive a (.suc a k) (.mk a k h))
-    (a : U) (k h : Good a a) :
-    Good.induct (motive := motive) mk (.mk a k h) =
-      mk a k h (Good.induct (motive := motive) mk k) (Good.induct (motive := motive) mk h) :=
-  Good.induct_mk ..
+-- a recursive proposition does not eliminate into `Type` since the kernel renovation
+-- (lean4#13851), as Lean's own do not: there is no `Good.induct`
+/-- error: Unknown constant `LargeKept.Good.induct` -/
+#guard_msgs in
+#check @Good.induct
 
 end LargeKept
 
@@ -560,12 +567,11 @@ def El : U → Type
   | .suc a _ => El a
 end
 
-example {motive : (a b : U) → Good a b → Type}
-    (mk : (a : U) → (k h : Good a a) → motive a a k → motive a a h → motive a (.suc a k) (.mk a k h))
-    (a : U) (k h : Good a a) :
-    Good.induct (motive := motive) mk (.mk a k h) =
-      mk a k h (Good.induct (motive := motive) mk k) (Good.induct (motive := motive) mk h) :=
-  Good.induct_mk ..
+-- a recursive proposition does not eliminate into `Type` since the kernel renovation
+-- (lean4#13851), as Lean's own do not: there is no `Good.induct`
+/-- error: Unknown constant `LargeKeptLower.Good.induct` -/
+#guard_msgs in
+#check @Good.induct
 
 end LargeKeptLower
 
@@ -586,14 +592,11 @@ def El : U → Type
   | .suc a _ _ => El a
 end
 
-example {motive : (a b : U) → Good a b → Type}
-    (mk : (a : U) → (k : Good a a) → (f : Nat → Good a a) → (h : Good a (.suc a k f)) →
-      motive a a k → ((n : Nat) → motive a a (f n)) → motive a _ h → motive a _ (.mk a k f h))
-    (a : U) (k : Good a a) (f : Nat → Good a a) (h : Good a (.suc a k f)) :
-    Good.induct (motive := motive) mk (.mk a k f h) =
-      mk a k f h (Good.induct (motive := motive) mk k) (fun n => Good.induct (motive := motive) mk (f n))
-        (Good.induct (motive := motive) mk h) :=
-  Good.induct_mk ..
+-- a recursive proposition does not eliminate into `Type` since the kernel renovation
+-- (lean4#13851), as Lean's own do not: there is no `Good.induct`
+/-- error: Unknown constant `LargeKeptFunction.Good.induct` -/
+#guard_msgs in
+#check @Good.induct
 
 end LargeKeptFunction
 
