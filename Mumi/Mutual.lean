@@ -561,12 +561,76 @@ private meta def projsAsApps (e : Expr) : MetaM Expr :=
     if t.isProj then return .done (← projAsApp t) else return .done t)
 
 open Lean Meta in
-/-- `e` rewritten by `rules`, its projections as applications first. -/
-private meta def simpBy (rules : Simp.Context) (e : Expr) : MetaM Simp.Result := do
-  let e' ← projsAsApps e
-  let r := (← Meta.simp e' rules).1
+/-- `p`, a rule's left side, matched against `e` syntactically, its variables assigned outright:
+`simp` checks each variable's type as it assigns it, up to reducible definitions, and a
+constructor's field is often stated at a type only definitionally its rule's. -/
+private meta partial def matchAssign (p e : Expr) : MetaM Bool := do
+  let p ← instantiateMVars p
+  if let .mvar m := p then
+    if ← m.isAssigned then return ← matchAssign (← instantiateMVars p) e
+    m.assign e
+    return true
+  match p, e with
+  | .app f a, .app g b => return (← matchAssign f g) && (← matchAssign a b)
+  | .const n _, .const n' _ => return n == n' && (← isDefEq p e)
+  | .proj s i x, .proj s' i' y => return s == s' && i == i' && (← matchAssign x y)
+  | _, _ => withReducible (isDefEq p e)
+
+open Lean in
+/-- The closed subterms of `t` that apply `head` to `n` arguments. -/
+private meta partial def appsOf (head : Name) (n : Nat) (t : Expr) (acc : Array Expr) : Array Expr :=
+  let acc := if t.isAppOf head && t.getAppNumArgs == n && !t.hasLooseBVars then acc.push t else acc
+  match t with
+  | .app f a => appsOf head n a (appsOf head n f acc)
+  | .lam _ d b _ | .forallE _ d b _ => appsOf head n b (appsOf head n d acc)
+  | .letE _ ty v b _ => appsOf head n b (appsOf head n v (appsOf head n ty acc))
+  | .mdata _ x | .proj _ _ x => appsOf head n x acc
+  | _ => acc
+
+open Lean Meta in
+/-- `e` with one subterm rewritten by one of the equations `names`, matched by `matchAssign`. -/
+private meta def rewriteOnce (names : Array Name) (e : Expr) : MetaM (Option (Expr × Expr)) := do
+  for n in names do
+    let ri ← getConstInfo n
+    let ruleTy := ri.type
+    let some l0 := (← forallTelescope ruleTy fun _ b => pure (b.eq?.map (·.2.1))) | continue
+    let .const head _ := l0.getAppFn | continue
+    let nargs := l0.getAppNumArgs
+    let cands := appsOf head nargs e #[]
+    for t in cands do
+      let s ← saveState
+      let prf := mkConst n (← ri.levelParams.mapM fun _ => mkFreshLevelMVar)
+      let (ms, _, rty) ← forallMetaTelescope (← inferType prf)
+      let some (_, l, r) := rty.eq? | s.restore; continue
+      if ← matchAssign (← projsAsApps l) t then
+        let eq ← instantiateMVars (mkAppN prf ms)
+        let r ← instantiateMVars r
+        if !eq.hasMVar && !r.hasMVar then
+          let body ← kabstract e t
+          let motive ← withLocalDeclD `z (← inferType t) fun z => mkLambdaFVars #[z] (body.instantiate1 z)
+          if ← isTypeCorrect motive then
+            return some ((body.instantiate1 r).headBeta, ← mkCongrArg motive eq)
+      s.restore
+  return none
+
+open Lean Meta in
+/-- `e` rewritten by `rules`, its projections as applications first: by the named equations
+matched syntactically (`rewriteOnce`), then by `simp`. -/
+private meta def simpBy (rules : Simp.Context × Array Name) (e : Expr) : MetaM Simp.Result := do
+  let mut cur ← projsAsApps e
+  let mut proof? : Option Expr := none
+  for _ in [:16] do
+    let some (e', p) ← rewriteOnce rules.2 cur | break
+    proof? := some (← match proof? with | none => pure p | some q => mkEqTrans q p)
+    cur := e'
+  let r := (← Meta.simp cur rules.1).1
+  let p? ← match proof?, r.proof? with
+    | none, none => pure none
+    | some p, none => pure (some p)
+    | none, some q => pure (some q)
+    | some p, some q => some <$> mkEqTrans p q
   -- the step to applications is definitional
-  match r.proof? with
+  match p? with
   | none => return { expr := r.expr }
   | some p => return { expr := r.expr, proof? := some (← mkExpectedTypeHint p (← mkEq e r.expr)) }
 
@@ -574,7 +638,7 @@ open Lean Meta in
 /-- A proof of `HEq a b`, the two one value under casts, transports and reducible definitions:
 those peeled off either side, by their lemmas and never by the unifier, which past a decode
 reaches the stage engine and does not come back. -/
-private meta partial def peelHEq (rules : Simp.Context) (a b : Expr) (fuel : Nat := 64) : MetaM Expr := do
+private meta partial def peelHEq (rules : Simp.Context × Array Name) (a b : Expr) (fuel : Nat := 64) : MetaM Expr := do
   if fuel == 0 then throwError "mumi_peel: out of fuel"
   if ← withReducible (isDefEq a b) then return ← mkHEqRefl a
   -- a hypothesis that says so
@@ -587,6 +651,11 @@ private meta partial def peelHEq (rules : Simp.Context) (a b : Expr) (fuel : Nat
       if (← withReducible (isDefEq x a)) && (← withReducible (isDefEq y b)) then return ← mkHEqOfEq d.toExpr
   let a ← projAsApp a
   let b ← projAsApp b
+  -- a rule at either side as it stands, before anything of it is unfolded
+  if let some (a', pa) ← rewriteOnce rules.2 a then
+    return ← mkHEqTrans (← mkHEqOfEq pa) (← peelHEq rules a' b (fuel - 1))
+  if let some (b', pb) ← rewriteOnce rules.2 b then
+    return ← mkHEqTrans (← peelHEq rules a b' (fuel - 1)) (← mkHEqSymm (← mkHEqOfEq pb))
   -- through binders, the domains alike
   match a, b with
   | .forallE n d body bi, .forallE _ d' body' _ =>
@@ -602,7 +671,12 @@ private meta partial def peelHEq (rules : Simp.Context) (a b : Expr) (fuel : Nat
   | _, _ => pure ()
   -- argument by argument, at one head
   let mut congrErr : Option MessageData := none
-  if (a.getAppFn.isConst || a.getAppFn.isFVar) && a.getAppFn == b.getAppFn && a.getAppNumArgs == b.getAppNumArgs && a.getAppNumArgs > 0 then
+  let sameHead : Bool := match a.getAppFn, b.getAppFn with
+    | .const n _, .const n' _ => n == n'
+    | .fvar f, .fvar f' => f == f'
+    | _, _ => false
+  if sameHead && a.getAppNumArgs == b.getAppNumArgs && a.getAppNumArgs > 0 &&
+      (← isDefEq a.getAppFn b.getAppFn) then
     let attempt ← try some <$> do
       let thm ← mkHCongrWithArity a.getAppFn a.getAppNumArgs
       let mut args := #[]
@@ -671,17 +745,20 @@ syntax (name := mumiPeel) "mumi_peel" (" [" ident,* "]")? : tactic
 open Lean Elab Tactic Meta in
 @[tactic mumiPeel] meta def evalMumiPeel : Tactic := fun stx => withMainContext do
   let g ← getMainGoal
-  let mut thms : SimpTheorems ← ({} : SimpTheorems).addConst ``cast_eq
+  let mut thms : SimpTheorems ← (← ({} : SimpTheorems).addConst ``cast_eq).addConst ``Mumi.IR.decode_raise
+  let mut names : Array Name := #[``Mumi.IR.decode_raise]
   if stx[1].getNumArgs > 0 then
     for id in stx[1][1].getSepArgs do
       if let some (n, _) := (← resolveGlobalName id.getId).head? then
-        if (← getEnv).contains n then thms ← thms.addConst n
+        if (← getEnv).contains n then
+          thms ← thms.addConst n
+          names := names.push n
   -- the equations among the hypotheses too: an induction's, say
   for d in ← getLCtx do
     if d.isImplementationDetail then continue
     if (← instantiateMVars d.type).isAppOfArity ``Eq 3 then
       thms ← thms.add (.fvar d.fvarId) #[] d.toExpr
-  let rules ← Simp.mkContext (config := { zetaDelta := true }) (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+  let rules := (← Simp.mkContext (config := { zetaDelta := true }) (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems), names)
   let ty ← whnfR (← instantiateMVars (← g.getType))
   if let some (_, a, _, b) := ty.heq? then
     g.assign (← mkExpectedTypeHint (← peelHEq rules a b) ty)
@@ -717,11 +794,14 @@ open Lean Elab Term Meta in
       instantiateMVars v then
     return v
   -- a cast between what has come to be one type is none
-  let mut thms : SimpTheorems ← ({} : SimpTheorems).addConst ``cast_eq
+  let mut thms : SimpTheorems ← (← ({} : SimpTheorems).addConst ``cast_eq).addConst ``Mumi.IR.decode_raise
+  let mut resolved : Array Name := #[``Mumi.IR.decode_raise]
   for id in stx[2].getSepArgs do
     if let some (n, _) := (← resolveGlobalName id.getId).head? then
-      if (← getEnv).contains n then thms ← thms.addConst n
-  let ctx ← Simp.mkContext (config := { zetaDelta := true }) (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+      if (← getEnv).contains n then
+        thms ← thms.addConst n
+        resolved := resolved.push n
+  let ctx := (← Simp.mkContext (config := { zetaDelta := true }) (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems), resolved)
   let normal (t : Expr) : TermElabM Simp.Result := do simpBy ctx (← instantiateMVars t)
   -- `v : α` to `β` along `h : α = β`, its ends given: inferred, they would be what Meta sees
   -- through, which the kernel need not
@@ -747,8 +827,11 @@ open Lean Elab Term Meta in
   let r' ← normal vty
   unless ← isDefEq r'.expr r.expr do
     -- the two types one but for casts and transports inside them: by `mumi_peel`'s means
-    let some h ← attempt (do return ← mkEqOfHEq (← peelHEq ctx vty expected))
-      | throwError "mumi_cast%: {indentExpr v}\nis not at{indentExpr expected}\nby the equations given: the one is{indentExpr r'.expr}\nthe other{indentExpr r.expr}"
+    let peelErr ← IO.mkRef (none : Option MessageData)
+    let some h ← attempt (do
+        try return ← mkEqOfHEq (← peelHEq ctx vty expected)
+        catch e => peelErr.set (some e.toMessageData); throw e)
+      | throwError m!"mumi_cast%: {indentExpr v}\nis not at{indentExpr expected}\nby the equations given {resolved}: the one is{indentExpr r'.expr}\nthe other{indentExpr r.expr}\nnor by peeling: {(← peelErr.get).getD m!""}"
     return ← castAlong vty expected h v
   let v ← match r'.proof? with
     | none => pure v

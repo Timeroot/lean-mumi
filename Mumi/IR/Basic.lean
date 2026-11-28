@@ -203,4 +203,11 @@ def raise {i : I} {children : ∀ j, r j i → Acc r j} (s : S)
     (p : _root_.IR.Stage.Pred r i (fun j h => _root_.IR.Stage.build sig r j (children j h)) s) :
     _root_.IR.Stage.U sig r s := _root_.IR.Stage.raise sig r s p
 
+/-- A raised predecessor's decode is its own: what a step reads of a field. -/
+theorem decode_raise {S : Type u} {D : S → Type (u+1)} (sig : Signature S D) {i : (model sig).Level}
+    {children : ∀ j, (model sig).lt j i → Acc (model sig).lt j} (s : S)
+    (p : _root_.IR.Stage.Pred (model sig).lt i (fun j h => _root_.IR.Stage.build sig (model sig).lt j (children j h)) s) :
+    decode sig s (raise sig (model sig).lt (children := children) s p) = _root_.IR.Stage.predDecode (model sig).lt s p :=
+  rfl
+
 end Mumi.IR

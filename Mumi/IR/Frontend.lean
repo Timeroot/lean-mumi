@@ -100,8 +100,28 @@ def parseTerm (s : String) : CommandElabM Syntax := do
   | .ok t => return t
   | .error e => throwError "IR frontend generated an invalid term:\n{s}\n{e}"
 
-def text (s : Syntax) : CommandElabM String := do
+/-- `s` printed as it is. -/
+def textRaw (s : Syntax) : CommandElabM String := do
   return (← liftCoreM <| PrettyPrinter.ppTerm ⟨s⟩).pretty
+
+/-- While a block is lowered, the equations a decode of a constructor is its piece by, by name:
+whichever are declared when a cast is made (`mumi_cast%`).  Empty otherwise. -/
+initialize lowerCasts : IO.Ref String ← IO.mkRef ""
+
+/-- `s` with each pair and anonymous constructor in it cast by the equations `names` where it
+does not elaborate as it is (`mumi_cast%`): at the universe written a decoder is what its clause
+says only by its equation, and a term written at one decoder's value may be read at another's. -/
+partial def castAnonymous (names : String) (s : Syntax) : CommandElabM Syntax := do
+  if s.isOfKind `Mumi.mumiCast then return s
+  let s ← match s with
+    | .node i k xs => pure (.node i k (← xs.mapM (castAnonymous names)))
+    | _ => pure s
+  if s.isOfKind ``Parser.Term.anonymousCtor || s.isOfKind ``Parser.Term.tuple then
+    parseTerm ("(mumi_cast% [" ++ names ++ "] (" ++ (← textRaw s) ++ "))")
+  else pure s
+
+/-- `s` printed. -/
+def text (s : Syntax) : CommandElabM String := textRaw s
 
 private partial def exposeDefs (s attr : Syntax) : Syntax :=
   if s.isOfKind ``Parser.Command.declaration && s[1].isOfKind ``Parser.Command.definition then
@@ -468,6 +488,8 @@ def emit (s : String) : CommandElabM Unit := do
   -- a public declaration's binders are displayed: they get the names Lean gives them
   let (s, listed) ← publicForm s
   trace[Mumi.ir] "{s}"
+  -- the declarations as they go, where a block hangs (`MUMI_EMIT_LOG` set)
+  if let some f ← IO.getEnv "MUMI_EMIT_LOG" then IO.FS.withFile f .append fun h => h.putStrLn ("[emit] " ++ (s.take 160).toString)
   let stx ← match Parser.runParserCategory (← getEnv) `command s with
     | .ok t => pure t
     | .error e => throwError "IR frontend generated an invalid declaration:\n{s}\n{e}"

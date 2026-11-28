@@ -522,6 +522,12 @@ private def indicesOf (b : Block) (ctx : Array Binder) (k : Nat) (t : Syntax) (q
   let pairs := (c.fields.zip fs).filterMap fun (f, a) => a.map (f.name, ·)
   return some (c.result.map (subst · pairs))
 
+
+/-- `s` cast where it stands at a decoder's value, in lower mode (`lowerCasts`). -/
+private def castIfLower (s : Syntax) : CommandElabM Syntax := do
+  let names ← lowerCasts.get
+  if names.isEmpty then pure s else castAnonymous names s
+
 /-- A public index term of carrier `expect` as text, every constructor
 application of the block in it given its full name with the parameters and
 every field, so that the term can be read where no expected type resolves the
@@ -532,6 +538,7 @@ stands at, and the types of its explicit fields against those of the arguments,
 which `ctx` declares where they are variables. -/
 private partial def qualifyText (b : Block) (expect : Option Nat) (s : Syntax)
     (ctx : Array Binder := #[]) (expectIdx : Option (Array Syntax) := none) : CommandElabM String := do
+  let s ← castIfLower s
   let (h, args) := unapp s
   let some (k, ci) := ctorRef? b expect h | text s
   let m := b.members[k]!
@@ -1628,18 +1635,33 @@ private def fieldNames (c : Ctor) := c.fields.map (·.name.toString)
 /-- The fields of `c` as a lambda given for a minor premise binds them: an
 implicit one in braces, as the minor premise binds it. -/
 private def fieldBinders (c : Ctor) := c.fields.map fun f => if f.implicit then "{" ++ f.name.toString ++ "}" else f.name.toString
-private def fieldsDecl (c : Ctor) : CommandElabM String := do
-  return join (← c.fields.mapM fun f => fieldDecl { name := f.name, type := f.type })
-/-- The fields of `c` as the public constructor binds them: an implicit one implicit. -/
+
+/-- The fields of `c` as the public constructor binds them: an implicit one implicit.  In lower mode a pair or an anonymous constructor in a field's
+type cast where it stands at a decoder's value (`mumi_cast%`, over `lowerCasts`). -/
 private def ctorDecl (c : Ctor) : CommandElabM String := do
-  return join (← c.fields.mapM fun f => fieldDecl { name := f.name, type := f.type, info := f.info })
+  let names ← lowerCasts.get
+  return join (← c.fields.mapM fun f => do
+    let ty ← if names.isEmpty then pure f.type else castAnonymous names f.type
+    fieldDecl { name := f.name, type := ty, info := f.info })
+
+/-- An index of a constructor's conclusion as written; in lower mode cast as `ctorDecl`'s fields are. -/
+private def resultText (s : Syntax) : CommandElabM String := do
+  let names ← lowerCasts.get
+  text (← if names.isEmpty then pure s else castAnonymous names s)
+
+/-- The fields of `c`, all explicit; in lower mode cast as `ctorDecl`'s are. -/
+private def fieldsDecl (c : Ctor) : CommandElabM String := do
+  let names ← lowerCasts.get
+  return join (← c.fields.mapM fun f => do
+    let ty ← if names.isEmpty then pure f.type else castAnonymous names f.type
+    fieldDecl { name := f.name, type := ty })
 private def applyTo (f : String) (xs : Array String) := if xs.isEmpty then f else app f xs
 
 /-- `motive_j idx (f dom)` for the recursive field `f`. -/
 private def ihType (b : Block) (f : Field) (name : Option String := none) : CommandElabM String := do
   let some (j, args) := f.target | unreachable!
   let args := if f.pubArgs.size ≥ args.size then f.pubArgs else args
-  let args ← args.mapM text
+  let args ← args.mapM fun a => do text (← castIfLower a)
   forallS f.domain (app (name.getD (motive b j)) (args ++ #[applyDomain f.name.toString f.domain]))
 
 private def minorDecls (b : Block) (induction : Bool) (scope : Array Nat := dataMembers b) : CommandElabM String := do
@@ -1652,7 +1674,7 @@ private def minorDecls (b : Block) (induction : Bool) (scope : Array Nat := data
         for f in c.fields do
           if (scopedTarget b scope f).isSome then
             ihs := ihs.push (par (ihVar f.name ++ " : " ++ (← ihType b f)))
-      let result ← c.pubResult.mapM text
+      let result ← c.pubResult.mapM resultText
       let concl := app (motive b i) (result ++ #[ctorApp b i ci (fieldNames c)])
       let decls ← ctorDecl c
       let ty := if c.fields.isEmpty then concl else "∀ " ++ decls ++ " " ++ join ihs ++ ", " ++ concl
@@ -1825,7 +1847,7 @@ private def propMinorPub (b : Block) (j ci : Nat) (ihs : Bool) (conclName : Stri
     for f in c.fields do
       if let some (k, _) := f.target then
         if b.members[k]!.prop then hyps := hyps.push (par (ihVar f.name ++ " : " ++ (← ihType b f (some (propMotive b k)))))
-  let result ← c.pubResult.mapM text
+  let result ← c.pubResult.mapM resultText
   let concl := app conclName (result ++ #[ctorApp b j ci (fieldNames c)])
   let decls ← ctorDecl c
   let ty := if c.fields.isEmpty then concl else "∀ " ++ decls ++ " " ++ join hyps ++ ", " ++ concl
@@ -1936,7 +1958,7 @@ private def allMinorPub (b : Block) (j ci : Nat) : CommandElabM String := do
   for f in c.fields do
     if let some (k, _) := f.target then
       hyps := hyps.push (par (ihVar f.name ++ " : " ++ (← ihType b f (some (allMotive k)))))
-  let result ← c.pubResult.mapM text
+  let result ← c.pubResult.mapM resultText
   let concl := app (allMotive j) (result ++ #[ctorApp b j ci (fieldNames c)])
   let decls ← ctorDecl c
   let ty := if c.fields.isEmpty then concl else "∀ " ++ decls ++ " " ++ join hyps ++ ", " ++ concl
@@ -2270,6 +2292,8 @@ private def emitEquation (b : Block) (name binders stmt : String) (nested := fal
   let levelNames := (← getScope).levelNames
   let saved ← get
   try
+    -- in lower mode no equation of a constructor is definitional: straight to its script
+    if !script.isEmpty then throwError "not definitional in lower mode"
     withEnableInfoTree false <| liftTermElabM do
       let ty ← Term.elabType stx
       Term.synthesizeSyntheticMVarsNoPostponing
@@ -2358,17 +2382,6 @@ private def emitEquation (b : Block) (name binders stmt : String) (nested := fal
         return
     trace[Mumi.ir] "not definitional here, skipped:\n{name} : {text}\n{e.toMessageData}"
 
-/-- `s` with each anonymous constructor in it cast by the equations `names` where it does not
-elaborate as it is (`mumi_cast%`): in lower mode a decoder is what its clause says only by its
-equation, and a clause may read one decoder's value at another's type. -/
-private partial def castAnonymous (names : String) (s : Syntax) : CommandElabM Syntax := do
-  let s ← match s with
-    | .node i k xs => pure (.node i k (← xs.mapM (castAnonymous names)))
-    | _ => pure s
-  if s.isOfKind ``Parser.Term.anonymousCtor then
-    parseTerm ("mumi_cast% [" ++ names ++ "] (" ++ (← text s) ++ ")")
-  else pure s
-
 private def emitEquations (b : Block) : CommandElabM Unit := do
   let ps ← paramsDecl b
   let (rules, _, _, _) ← nestedNames b
@@ -2378,7 +2391,7 @@ private def emitEquations (b : Block) : CommandElabM Unit := do
     let d := b.decoders[j]!
     for ci in [:b.members[d.target]!.ctors.size] do
       let c := b.members[d.target]!.ctors[ci]!
-      let result ← c.pubResult.mapM text
+      let result ← c.pubResult.mapM resultText
       emitEquation b (d.name.toString ++ "_" ++ c.name.toString) (ps ++ " " ++ (← fieldsDecl c)) (withParams b ("@" ++ d.name.toString) (result ++ #[ctorApp b d.target ci (fieldNames c)]) ++ " = " ++
         par (← text (← if b.lower then castAnonymous decoderEqs d.clauses[ci]! else pure d.clauses[ci]!))) (nested := true)
         (script := "simp only [" ++ d.name.toString ++ ", " ++ String.intercalate ", " (rules.toList.map toString) ++ "] <;> first | mumi_peel [" ++ String.intercalate ", " (rules.toList.map toString) ++ "] | (" ++
@@ -2394,7 +2407,7 @@ private def emitEquations (b : Block) : CommandElabM Unit := do
         if let some (j, idx) := scopedTarget b scope f then
           let idx ← (if f.pubArgs.size ≥ idx.size then f.pubArgs else idx).mapM text
           ihs := ihs.push (← lambda f.domain (app ("@" ++ elimName b b.members[j]! "rec") (args ++ idx ++ #[applyDomain f.name.toString f.domain])))
-      let result ← c.pubResult.mapM text
+      let result ← c.pubResult.mapM resultText
       emitEquation b (elimName b b.members[i]! "rec" ++ "_" ++ c.name.toString) (common ++ " " ++ (← fieldsDecl c)) (app ("@" ++ elimName b b.members[i]! "rec") (args ++ result ++ #[ctorApp b i ci (fieldNames c)]) ++ " = " ++ app ("@" ++ minor b i ci) (fieldNames c ++ ihs))
         (script := recScript b i)
     let m := b.members[i]!
@@ -2413,7 +2426,7 @@ private def soloMinors (b : Block) (i : Nat) (ihs : Bool) : CommandElabM (Array 
       for f in c.fields do
         if (dataTarget b f).any (·.1 == i) then
           hyps := hyps.push (par (ihVar f.name ++ " : " ++ (← ihType b f (some "motive"))))
-    let result ← c.pubResult.mapM text
+    let result ← c.pubResult.mapM resultText
     let concl := app "motive" (result ++ #[ctorApp b i ci (fieldNames c)])
     let decls ← ctorDecl c
     let ty := if c.fields.isEmpty then concl else "∀ " ++ decls ++ " " ++ join hyps ++ ", " ++ concl
@@ -2468,7 +2481,7 @@ private def emitSolo (b : Block) : CommandElabM Unit := do
     emitDef "@[elab_as_elim] " (elimName b m "cases" ++ " " ++ pubPs ++ " " ++ mot ++ " " ++ join minors ++ " " ++ arity ++ " " ++ self ++ " : " ++ concl ++ " := " ++ app ("@" ++ elimName b m "casesOn") (pArgs b ++ #["motive"] ++ idx ++ #["_ir_self"] ++ minorNames))
     for ci in [:m.ctors.size] do
       let c := m.ctors[ci]!
-      let result ← c.pubResult.mapM text
+      let result ← c.pubResult.mapM resultText
       emitEquation b (elimName b m "casesOn" ++ "_" ++ c.name.toString) (ps ++ " " ++ mot ++ " " ++ join minors ++ " " ++ (← fieldsDecl c)) (app ("@" ++ elimName b m "casesOn") (pArgs b ++ #["motive"] ++ result ++ #[ctorApp b i ci (fieldNames c)] ++ minorNames) ++ " = " ++ app ("@" ++ minor b i ci) (fieldNames c))
         (script := "unfold " ++ elimName b m "casesOn" ++ "; " ++ recScript b i)
 
@@ -3252,7 +3265,7 @@ private def emitLowerPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandE
         else
           raw := raw.push f.name.toString
           gargs := gargs.push f.name.toString
-      let result ← c.pubResult.mapM text
+      let result ← c.pubResult.mapM resultText
       -- the certificate's constructor takes the block's parameters implicitly, as any constructor does
       if m.prop then
         emitL (c.doc ++ "theorem " ++ m.name.toString ++ "." ++ c.name.toString ++ " " ++ (← pubParamsDecl b) ++ " " ++ (← ctorDecl c) ++ " : " ++ typeAt b k result ++ " := " ++ app (goodName m ++ "." ++ c.name.toString) gargs)
@@ -3402,7 +3415,9 @@ private def emitShapes (b : Block) (g : Nat) : CommandElabM Unit := do
       let ordered := r.names.map (·.1)
       let hs := (r.names.filter fun (_, kind) => kind == .cert || kind == .proof).map (·.1)
       let eqs' := (r.names.filter (·.2 == .eq)).map (·.1)
-      let eqs := m.indices.toList.map fun x => if x.member.isSome then "rfl" else "HEq.rfl"
+      -- a plain index cast in lower mode (`mumi_cast%`) is the same value to `HEq`
+      let eqs := m.indices.toList.map fun x => if x.member.isSome then "rfl"
+        else if b.lower then "(by first | exact HEq.rfl | mumi_peel)" else "HEq.rfl"
       let substs := if eqs'.isEmpty then "" else "subst " ++ join eqs' ++ "; "
       proofs := proofs.push ("  | " ++ c.name.toString ++ " " ++ join ordered ++ " => " ++ substs ++ "rw [" ++ rawName m ++ "." ++ c.name.toString ++ "_view]; exact ⟨rfl, " ++ String.intercalate ", " (eqs ++ hs.toList ++ ["trivial"]) ++ "⟩")
     emitDefL "" (shapeName m ++ " " ++ ps ++ " " ++ join arity ++ " (_ir_self : " ++ rawAt b k ++ ") : Mumi.IR.Args (Mumi.IR.Raw " ++ sigAt b g ++ ") (Mumi.IR.decode " ++ sigAt b g ++ ") (" ++ sigAt b g ++ " " ++ sortValue b k ++ ") → Prop\n" ++ String.intercalate "\n" cs.toList)
@@ -3559,7 +3574,7 @@ private def emitSteps (b : Block) (g : Nat) : CommandElabM Unit := do
         else if let some (j, args) := f.target then
           let args := if f.pubArgs.size ≥ args.size then f.pubArgs else args
           let pdom := f.domain.map fun x => { x with type := subst x.type pubPairs }
-          let pargs ← ((if f.pubArgs.size ≥ args.size then f.pubArgs else args).map (subst · pubPairs)).mapM text
+          let pargs ← ((if f.pubArgs.size ≥ args.size then f.pubArgs else args).map (subst · pubPairs)).mapM fun a => do text (← castIfLower a)
           let cert := "_ir_shape" ++ conj certAt
           certAt := certAt + 1
           body := body ++ "let " ++ pubVar f.name ++ " : " ++ (← forallS pdom (typeAt b j pargs)) ++ " := " ++ (← lambda pdom ("⟨" ++ applyDomain f.name.toString f.domain ++ ", " ++ applyDomain cert f.domain ++ "⟩")) ++ "\n  "
@@ -3585,7 +3600,10 @@ private def emitSteps (b : Block) (g : Nat) : CommandElabM Unit := do
         if x.member.isSome then
           castArgs := castArgs.push ("_ir_idx_" ++ x.name.toString) |>.push (par pt ++ ".val") |>.push ("_ir_shape" ++ conj ei) |>.push ("_ir_hx_" ++ x.name.toString) |>.push (par pt ++ ".property")
         else
-          castArgs := castArgs.push ("_ir_idx_" ++ x.name.toString) |>.push pt |>.push ("_ir_shape" ++ conj ei)
+          -- a plain index cast in lower mode (`mumi_cast%`), which the shape states as written
+          let h := "_ir_shape" ++ conj ei
+          let h := if (pt.splitOn "mumi_cast%").length > 1 then "(HEq.trans " ++ h ++ " (cast_heq _ _).symm)" else h
+          castArgs := castArgs.push ("_ir_idx_" ++ x.name.toString) |>.push pt |>.push h
         ei := ei + 1
       body := body ++ withParams b ("@" ++ castName m) (motiveArgs b scope ++ castArgs ++ #["_ir_node", par ctor ++ ".val", "_ir_shape.1", "_ir_good", par ctor ++ ".property", app ("@" ++ minor b k ci) (images ++ ihs)])
       emitDefL "" (stepName m c ++ " " ++ common ++ " (_ir_stage : (Mumi.IR.model " ++ sigAt b g ++ ").Level) (_ir_children : ∀ _ir_j, " ++ lt ++ " _ir_j _ir_stage → Acc " ++ lt ++ " _ir_j) " ++ join comps ++ " " ++ join recs ++ " (_ir_p : " ++ mPacked ++ ") (_ir_good : " ++ atProj mProj (withParams b (goodName m) (mGood ++ #[par node])) ++ ") : " ++ atProj mProj (app (motive b k) (mPub ++ #["⟨" ++ node ++ ", _ir_good⟩"])) ++ " :=\n  " ++ body)
@@ -3629,7 +3647,7 @@ where
       else if let some (i, _) := y.member then
         let t ← qualifyText b (some i) t
         out := out.push (par t ++ ".val") |>.push (par t ++ ".property")
-      else out := out.push (← text t)
+      else out := out.push (← text (← castIfLower t))
     return out
 
 /-- A `Prop` member's minor premise at the written universe, public and as
@@ -3878,7 +3896,7 @@ private def declareShadow (b : Block) (j : Nat) : CommandElabM Bool := do
       fields := fields.push (par (f.name.toString ++ " : " ++ (← text f.type)))
       fields := fields.push (par (shadowTwin f ++ " : " ++ rename (← text f.type)))
     else fields := fields.push (par (f.name.toString ++ " : " ++ rename (← text f.type)))
-  let result ← c.pubResult.mapM text
+  let result ← c.pubResult.mapM resultText
   let arity ← pubArity b j
   let ty := if arity.isEmpty then "Prop" else "∀ " ++ arity ++ ", Prop"
   emit ("set_option inductive.autoPromoteIndices false in
@@ -3954,7 +3972,7 @@ private def emitLarge (b : Block) (j : Nat) : CommandElabM Unit := do
   -- the rule: the shadow's at the constructor.  In two steps, each `rfl`: the recursion at any proof is
   -- the shadow's at any of its, one being any other, and the shadow's own rule at its constructor (a rewrite of
   -- the major would take any proof at that index for it, a recursive field's among them)
-  let result ← c.pubResult.mapM text
+  let result ← c.pubResult.mapM resultText
   let recAt (i : Array String) (t : String) := app ("@" ++ elimName (b.forProp false) m "rec") (pa ++ #["motive", minorName] ++ i ++ #[t])
   let mut ihs := #[]
   for f in recursive do
@@ -4001,7 +4019,7 @@ private def emitPropDecoders (b : Block) (j : Nat) : CommandElabM Unit := do
     emitDef (d.doc ++ "") (d.name.toString ++ " " ++ (← decParamsDecl d) ++ " " ++ join (← d.idx.mapM fieldDecl) ++ " : " ++
       (← decoderTail d) ++ " := fun _ir_self => " ++
       app ("@_root_." ++ ((← getCurrNamespace) ++ (elimName (b.forProp false) m "rec").toName).toString) (pa ++ #[motive, minor] ++ idxNames ++ #["_ir_self"]))
-    let result ← c.pubResult.mapM text
+    let result ← c.pubResult.mapM resultText
     let name := d.name.toString ++ "_" ++ c.name.toString
     emit ("theorem " ++ name ++ " " ++ ps ++ " " ++ (← fieldsDecl c) ++ " : " ++
       app ("@" ++ d.name.toString) (dargs ++ result ++ #[ctorApp b j 0 (fieldNames c)]) ++ " = " ++ par (← text d.clauses[0]!) ++
@@ -4215,7 +4233,7 @@ private def publishJoint (b : Block) : CommandElabM Unit := do
 /-- Lower mode, end to end: one stage engine per universe, in order, the
 certificates of every member in one `mutual` after them all, and the
 recursion of each engine at its own motives. -/
-private def elaborateLower (b : Block) (order : Array (Sum Nat Nat)) : CommandElabM Unit := do
+private def elaborateLowerCore (b : Block) (order : Array (Sum Nat Nat)) : CommandElabM Unit := do
   let b ← flattenLower b
   let groups ← lowerGroups b
   let b := { b with groups }
@@ -4249,6 +4267,16 @@ private def elaborateLower (b : Block) (order : Array (Sum Nat Nat)) : CommandEl
       set saved
       trace[Mumi] "no induction over everything: {e.toMessageData}"
 
+private def elaborateLower (b : Block) (order : Array (Sum Nat Nat)) : CommandElabM Unit := do
+  if let some f ← IO.getEnv "MUMI_EMIT_LOG" then IO.FS.withFile f .append fun h => h.putStrLn "[emit] elaborateLower"
+  -- every equation a decode of a constructor is by: whichever are declared when a cast is made
+  let castNames := (decRules b).toList ++ (dataMembers b).toList.flatMap (fun i =>
+      b.members[i]!.ctors.toList.flatMap fun c =>
+        [aux b.members[i]!.name ("_" ++ c.name.toString ++ "_pubsem"), rawLemma b.members[i]! c]) ++
+    b.decoders.toList.flatMap fun d => b.members[d.target]!.ctors.toList.map fun c => d.name.toString ++ "_" ++ c.name.toString
+  lowerCasts.set (String.intercalate ", " castNames)
+  try elaborateLowerCore b order finally lowerCasts.set ""
+
 /-- Whether `s` has an implicit binder anywhere. -/
 private partial def hasImplicit (s : Syntax) : Bool :=
   s.isOfKind ``Parser.Term.implicitBinder || s.isOfKind ``Parser.Term.strictImplicitBinder ||
@@ -4265,7 +4293,9 @@ def isIndexed (elems : Array Syntax) : CommandElabM Bool := do
   return false
 
 def elaborate (elems : Array Syntax) : CommandElabM Unit := do
+  if let some f ← IO.getEnv "MUMI_EMIT_LOG" then IO.FS.withFile f .append fun h => h.putStrLn "[emit] Family.elaborate"
   let b ← readBlock elems
+  if let some f ← IO.getEnv "MUMI_EMIT_LOG" then IO.FS.withFile f .append fun h => h.putStrLn "[emit] read"
   let b := { b with elimPrefix := ← nestedPrefix.get }
   blockConsts.set {}
   elimUniverse.set {}
@@ -6365,7 +6395,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
       let conv ← convAll ".toOrig" c
       let name := C ++ ".toOrig_" ++ c.name.toString
       eqs := eqs.push name
-      let result ← c.pubResult.mapM fun a => do return par (← text a)
+      let result ← c.pubResult.mapM fun a => do return par (← resultText a)
       emitEquation b name (ps ++ " " ++ (← fieldsDecl c)) (at_ (C ++ ".toOrig") (result ++ #[ctorApp b k ci (fieldNames c)]) ++ " = " ++ (← dc (ctorApp b k ci conv)))
         (script := "mumi_rule " ++ c.name.toString)
     -- the round trips; an inner copy's are already there
@@ -6392,7 +6422,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     let some ci := b.members[k]!.ctors.findIdx? (·.name == hidden cn) | continue
     let c := b.members[k]!.ctors[ci]!
     let conv ← convAll ".ofOrig" c
-    let result ← c.pubResult.mapM text
+    let result ← c.pubResult.mapM resultText
     -- its indices over the originals too: `Ok (U.tuple fs)`, of the public constructor
     let rest := (mn ++ cn).toString ++ " " ++ pubPs ++ " " ++ (← dc (← ctorDecl c)) ++ " : " ++
       (← dc (typeAt b k result)) ++ " := " ++ ctorApp b k ci conv
@@ -6430,7 +6460,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     for ci in [:m.ctors.size] do
       let c := m.ctors[ci]!
       unless isCopy || isHeld || dn.ctors.any (fun (mn, cn) => mn == m.name && hidden cn == c.name) do continue
-      let result ← c.pubResult.mapM text
+      let result ← c.pubResult.mapM resultText
       let dargs := d.params.map fun p => if p.anon then p.argText else p.name.toString
       let name := (← dc d.name.toString) ++ "_" ++ (← dc c.name.toString)
       -- where the kernel does not see it, the block's own at the fields over the copies
@@ -6621,7 +6651,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     let pubCtor ← dc (ctorApp b j ci conv)
     let byEqs := "(by repeat (first " ++ String.join (toOrigEqs.toList.map fun e => "| rw [" ++ e ++ "] ") ++ "))"
     -- a copy indexed by locals (`List (V n)`) at the indices of the constructor's conclusion
-    let cidx ← c.pubResult.mapM fun a => do return par (← text a)
+    let cidx ← c.pubResult.mapM fun a => do return par (← resultText a)
     let toO := at_ (copyName i ++ ".toOrig") cidx
     let d := "(Eq.symm (Eq.trans (Eq.symm " ++ at_ (copyName i ++ ".toOrig_ofOrig") (cidx ++ #["_ir_l0"]) ++
       ") (Eq.trans (congrArg " ++ toO ++ " _ir_e0) (" ++ byEqs ++ " : " ++ app toO #[ctorApp b j ci (fieldNames c)] ++ " = " ++ pubCtor ++ "))))"
@@ -6805,7 +6835,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     let copies := (Array.range c.fields.size).filter fun x => (copyField c.fields[x]!).isSome
     if copies.isEmpty then return untypedLambda binders (toOrigCast (lift base))
     -- transported along `ofOrig (toOrig x) = x`, one copy-typed field at a time
-    let result ← c.pubResult.mapM text
+    let result ← c.pubResult.mapM resultText
     -- a field at a held member over one copy-typed field (`b : B v`): the case has it cast to
     -- the round trip, and it moves with that field
     let dependsOn (y : Nat) : Option Nat :=
@@ -7000,7 +7030,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
         let own := c.fields.filter fun f => (dataTarget b f).any (·.1 == k)
         let conv ← convAll ".toOrig" c
         let pubC ← dc (ctorApp b k ci conv)
-        let cidx ← c.pubResult.mapM fun a => do return par (← text a)
+        let cidx ← c.pubResult.mapM fun a => do return par (← resultText a)
         let toO := at_ (C ++ ".toOrig") cidx
         let hl := "(Eq.trans (Eq.symm " ++ at_ (C ++ ".toOrig_ofOrig") (cidx ++ #["_ir_l0"]) ++ ") (Eq.trans (congrArg " ++ toO ++
           " _ir_e0) (" ++ byEqs ++ " : " ++ app toO #[ctorApp b k ci (fieldNames c)] ++ " = " ++ pubC ++ ")))"
