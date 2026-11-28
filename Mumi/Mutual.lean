@@ -608,8 +608,10 @@ private meta def rewriteOnce (names : Array Name) (e : Expr) : MetaM (Option (Ex
         if !eq.hasMVar && !r.hasMVar then
           let body ← kabstract e t
           let motive ← withLocalDeclD `z (← inferType t) fun z => mkLambdaFVars #[z] (body.instantiate1 z)
+          -- only where the rest does not depend on it: `simp`'s and the peel's other steps go there
           if ← isTypeCorrect motive then
-            return some ((body.instantiate1 r).headBeta, ← mkCongrArg motive eq)
+            if let some p ← (try some <$> mkCongrArg motive eq catch _ => pure none) then
+              return some ((body.instantiate1 r).headBeta, p)
       s.restore
   return none
 
