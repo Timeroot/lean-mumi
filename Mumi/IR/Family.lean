@@ -2417,10 +2417,11 @@ private def emitEquations (b : Block) : CommandElabM Unit := do
         else pure (par (← text d.clauses[ci]!))
       emitEquation b (d.name.toString ++ "_" ++ c.name.toString) (ps ++ " " ++ (← fieldsDecl c)) (withParams b ("@" ++ d.name.toString) (result ++ #[ctorApp b d.target ci (fieldNames c)]) ++ " = " ++
         clauseText) (nested := true)
-        (script := "simp only [" ++ d.name.toString ++ ", " ++ String.intercalate ", " (rules.toList.map toString) ++ "] <;> first | ir_kernel_rfl | " ++
+        -- a projection not reduced by `whnf`, which in lower mode sees through a decode the kernel does not
+        (script := "simp" ++ (if b.lower then " -proj" else "") ++ " only [" ++ d.name.toString ++ ", " ++ String.intercalate ", " (rules.toList.map toString) ++ "] <;> first | ir_kernel_rfl | " ++
           -- where a decoder's value is typed by another's (`h : … → g l b → Type`), the semantics at
           -- the constructor rewritten everywhere at once, the decoders read as its projections
-          "(dsimp -proj only [" ++ String.intercalate ", " (b.decoders.toList.map (·.name.toString)) ++ "]; mumi_gen [" ++ String.intercalate ", " (rules.toList.map toString) ++ "]; repeat mumi_gen [" ++ String.intercalate ", " (rules.toList.map toString) ++ "]; first | ir_kernel_rfl | mumi_peel [" ++ String.intercalate ", " (rules.toList.map toString) ++ "]) | " ++
+          "(dsimp -proj only [" ++ String.intercalate ", " (b.decoders.toList.map (·.name.toString)) ++ "]; mumi_gen [" ++ String.intercalate ", " (rules.toList.map toString) ++ "]; (repeat mumi_gen [" ++ String.intercalate ", " (rules.toList.map toString) ++ "]); first | ir_kernel_rfl | mumi_peel [" ++ String.intercalate ", " (rules.toList.map toString) ++ "]) | " ++
           "mumi_peel [" ++ String.intercalate ", " (rules.toList.map toString) ++ "] | (" ++
           heqScript b (rules.map toString) ++ ")")
   for i in dataMembers b do
@@ -3360,10 +3361,12 @@ private def emitLowerPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandE
             emitL ("theorem " ++ name ++ " " ++ ps ++ " " ++ (← fieldsDecl c) ++ " : " ++
               (if hid then "@Eq _ " ++ par lhs ++ " " ++ rhs else lhs ++ " = " ++ rhs) ++ "\n  := by " ++
               (if !b.lower then "ir_kernel_rfl"
-               else if !indexed b k then "first | ir_kernel_rfl | exact " ++ par (withParams b (valLemma m c) raw)
+               -- in lower mode never `rfl` outright: `simp` would rewrite by it definitionally, which at
+               -- a constructor of a copy the kernel cannot follow
+               else if !indexed b k then "first | (refine Eq.trans rfl ?_; ir_kernel_rfl) | exact " ++ par (withParams b (valLemma m c) raw)
                -- the transports and casts told apart by `HEq` only, the pieces compared argument by
                -- argument; Meta's unifier is kept off the stage engine, where it does not come back
-               else "first | ir_kernel_rfl | (apply eq_of_heq; " ++ (if hid then "refine HEq.trans ?_ (HEq.symm (cast_heq _ _)); " else "") ++ "refine HEq.trans (" ++ withParams b (trName m ++ "_heq") #["_", "_"] ++ ") ?_; rw [" ++ withParams b (rawLemma m c) (fieldNames c) ++ ", " ++ withParams b (aux m.name ("_" ++ c.name.toString ++ "_dec")) raw ++ "]; all_goals (" ++ pieceScript b m ++ "))"))
+               else "first | (refine Eq.trans rfl ?_; ir_kernel_rfl) | (apply eq_of_heq; " ++ (if hid then "refine HEq.trans ?_ (HEq.symm (cast_heq _ _)); " else "") ++ "refine HEq.trans (" ++ withParams b (trName m ++ "_heq") #["_", "_"] ++ ") ?_; rw [" ++ withParams b (rawLemma m c) (fieldNames c) ++ ", " ++ withParams b (aux m.name ("_" ++ c.name.toString ++ "_dec")) raw ++ "]; all_goals (" ++ pieceScript b m ++ "))"))
             if hid then
               let main := aux m.name ("_" ++ c.name.toString ++ "_pubsem")
               emitL ("theorem " ++ main ++ " " ++ ps ++ " " ++ (← fieldsDecl c) ++ " : @Eq _ " ++ par lhs ++ " " ++ built ++
