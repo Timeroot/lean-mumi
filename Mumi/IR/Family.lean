@@ -100,6 +100,10 @@ out over the originals; with a `Prop` member, `publishNestedJoint` does.
 namespace Mumi.IndRec.Family
 open Lean Elab Command
 
+/-- `addDecl`, what the kernel says of it given the declaration's name. -/
+private def addDeclNamed (d : Declaration) : CoreM Unit := do
+  try Lean.addDecl d catch e => throwError "{d.getNames}: {e.toMessageData}"
+
 /-- A binder of a carrier's arity, after the shared parameters. -/
 structure Index where
   name : Name
@@ -4187,7 +4191,7 @@ private def bridgeEquations (eqs : Equations) (ns : Name) (np : Nat) (elim : Str
         mkLambdaFVars (xs.push h) e
       return (← mkForallFVars xs (← mkArrow eq ex), ofV, ← mkForallFVars xs (← mkArrow ex eq), toV)
     for (s, type, value) in [(`ofOrig, ofT, ofV), (`toOrig, toT, toV)] do
-      Lean.addDecl (.thmDecl { name := e ++ s, levelParams := info.levelParams, type, value })
+      addDeclNamed (.thmDecl { name := e ++ s, levelParams := info.levelParams, type, value })
 open Lean.Meta in
 /-- The block `inp` published over the equations `eqs`, the copies of `Eq` being members of it. -/
 private def publishOverEquations (eqs : Equations) (ns : Name) (inp : Mumi.Displayed.Input)
@@ -5319,7 +5323,7 @@ private partial def publishHeldProps (b : Block) (dn : Denested) (ns : Name) (fi
           return (← mkForallFVars news (← heldReadBack b dn ns (args.extract 0 np) concl),
             ← mkLambdaFVars news (mkAppN cst args))
         if m.prop then
-          Lean.addDecl (.thmDecl { name := ns ++ d ++ c.name, levelParams := ci.levelParams, type, value })
+          addDeclNamed (.thmDecl { name := ns ++ d ++ c.name, levelParams := ci.levelParams, type, value })
         else
           -- a data constructor is the copy's at `ofOrig`, unfolding to it
           Lean.Elab.MultiuniverseInductive.addDef (ns ++ d ++ c.name) ci.levelParams type value
@@ -5435,7 +5439,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
               | none => x
           .forallE x' (rename d 0) (rename e (i + 1)) bi
         | e, _ => e
-      Lean.addDecl (.thmDecl { name := n ++ named "casesOn", levelParams := info.levelParams
+      addDeclNamed (.thmDecl { name := n ++ named "casesOn", levelParams := info.levelParams
                                type := rename info.type 0
                                value := Lean.mkConst info.name (info.levelParams.map Lean.mkLevelParam) })
       Lean.Elab.MultiuniverseInductive.markElabAsElim (n ++ named "casesOn") (induction := false)
@@ -5783,7 +5787,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
             mkLambdaFVars (front ++ majors) (Lean.mkAppN (Lean.mkConst (ns ++ m.name ++ `_nested_joint) us)
               (front.extract 0 np ++ rawMots ++ rawMins ++ majors))
         if m.prop then
-          try Lean.addDecl (.thmDecl { name, levelParams := lps, type := statements[t]!, value })
+          try addDeclNamed (.thmDecl { name, levelParams := lps, type := statements[t]!, value })
           catch e => throwError "`{name}`: {e.toMessageData}"
         else
           Lean.Elab.MultiuniverseInductive.addDef name lps statements[t]! value (compile := false)
@@ -6010,7 +6014,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
           return (← mkForallFVars (front ++ majors) (← heqAt x),
             ← mkLambdaFVars (front ++ majors)
               (Lean.mkAppN (Lean.mkConst (Lean.mkRecName ind) recVs) (args ++ #[motive] ++ kMin ++ own)))
-        try Lean.addDecl (.thmDecl { name := agreeName i, levelParams := lps, type := stmtTy, value })
+        try addDeclNamed (.thmDecl { name := agreeName i, levelParams := lps, type := stmtTy, value })
         catch e => throwError "`{agreeName i}`: {e.toMessageData}"
       -- a proof over a copy: its index is the original's through the round trip, the value displayed
       -- there what the nesting's recursion computes by the agreement
@@ -6061,7 +6065,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
             let along := Lean.mkAppN (Lean.mkConst `Mumi.motive_along [← getLevel α, ← getLevel vTy])
               #[α, β, R, mot, aArgs[0]!, a, e, aArgs[1]!, bArgs[1]!, H, aArgs[2]!, major, proof]
             mkLambdaFVars (front ++ majors) along
-        try Lean.addDecl (.thmDecl { name := targets[t]!.out, levelParams := lps, type := statements[t]!, value })
+        try addDeclNamed (.thmDecl { name := targets[t]!.out, levelParams := lps, type := statements[t]!, value })
         catch e => throwError "`{targets[t]!.out}`: {e.toMessageData}"
       -- the rule at a constructor with a field at a copy
       for t in [:written.size] do
@@ -6240,7 +6244,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
           let short := pub.getString!
           let name := ns ++ m.name ++ named s!"rec_{short}"
           if (← Lean.getEnv).contains name then continue
-          try Lean.addDecl (.thmDecl { name, levelParams := lps, type := rule, value })
+          try addDeclNamed (.thmDecl { name, levelParams := lps, type := rule, value })
           catch e => throwError "`{name}`: {e.toMessageData}"
       for t in targets do
         Lean.Elab.MultiuniverseInductive.markElabAsElim t.out
@@ -7303,8 +7307,15 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
       steps := steps.push ("congr 1 <;> first | rfl | assumption | exact HEq.rfl | exact cast_heq _ _ | exact (cast_heq _ _).symm | mumi_peel [" ++
         String.intercalate ", " toOrigEqs.toList ++ "]")
       let name := recOf k ++ "_" ++ (← dc c.name.toString)
-      emit ("theorem " ++ name ++ " " ++ eqBinders ++ " " ++ (← dc (← fieldsDecl c)) ++ " : " ++ lhs ++ " = " ++ rhs ++
-        " := by\n  " ++ String.intercalate "\n  " steps.toList)
+      -- where its proof does not go through, the block stands without it, which the rule's absence says
+      let msgs := (← get).messages
+      try
+        -- checked here, not in the background, where a failure would only be logged
+        emit ("set_option Elab.async false in\ntheorem " ++ name ++ " " ++ eqBinders ++ " " ++ (← dc (← fieldsDecl c)) ++ " : " ++ lhs ++ " = " ++ rhs ++
+          " := by\n  " ++ String.intercalate "\n  " steps.toList)
+      catch e =>
+        modify fun st => { st with messages := msgs }
+        trace[Mumi.ir] "no rule over the originals at {c.name}: {e.toMessageData}"
   if hasProp then publishNestedJoint b dn ns
   if let some eqs := eqs? then
     equations.set none

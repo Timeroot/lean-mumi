@@ -1045,7 +1045,30 @@ private partial def overOriginals (held : Array (Name × Name)) (e : Expr) : Met
         return .done (mkAppN (mkConst pub us) args')
       return .continue
     | _ => return .continue
-  Meta.transform e (post := post)
+  -- a proof is left as it is: what it is about may be the copy's constructor, which in lower mode is
+  -- the original's only by the copy's rules (`toOrig_c`), and rewritten inside it would not type.
+  -- Where its statement reads otherwise over the originals, it is carried there by those rules
+  let pre (e : Expr) : MetaM TransformStep := do
+    unless e.isApp || e.isConst || e.isFVar do return .continue
+    unless ← (try isProof e catch _ => pure false) do return .continue
+    let p ← instantiateMVars (← inferType e)
+    let p' ← overOriginals held p
+    if p' == p then return .done e
+    let rules : Array Name := (p.foldConsts #[] fun c acc => if c.isStr && c.getString! == "toOrig" then acc.push c else acc).toList.eraseDups.toArray
+    let env ← getEnv
+    let names := rules.flatMap fun t =>
+      let pre := t.getPrefix
+      (env.constants.map₂.toList.filterMap fun (n, _) =>
+        if n.getPrefix == pre && n.isStr && (n.getString!.startsWith "toOrig_") then some n else none).toArray
+    let mut thms : SimpTheorems := {}
+    for nm in names do thms ← thms.addConst nm
+    let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+    let some h ← (try
+        let (r, _) ← Meta.simp p ctx
+        if r.expr == p' then pure (some (← r.getProof)) else pure none
+      catch _ => pure none) | return .continue
+    return .done (mkApp4 (mkConst ``Eq.mp [Level.zero]) p p' h e)
+  Meta.transform e (pre := pre) (post := post)
 
 /--
 Rebuild a telescope over the originals: each binder at a copy is put at what it
@@ -1140,8 +1163,11 @@ partial def restateOverOriginals (held : Array (Name × Name)) (blockLps : List 
   -- as the writer reads it; and a block of propositions eliminates into `Prop`, with no universe
   let type ← publicize type
   let lps := if type.hasLevelParam && (collectLevelParams {} type).params.contains u then u :: blockLps else blockLps
-  if ← isProp type then addDecl (.thmDecl { name := dst, levelParams := lps, type, value })
-  else addDef dst lps type value (compile := false)
+  try
+    if ← isProp type then addDecl (.thmDecl { name := dst, levelParams := lps, type, value })
+    else addDef dst lps type value (compile := false)
+  catch e =>
+    throwError "restating `{src}` as `{dst}`: {e.toMessageData}"
   if mark then markElabAsElim dst
 
 /-- The constructor `c`, with fields at `Prop` copies, as `pub`: taking the originals, and packing

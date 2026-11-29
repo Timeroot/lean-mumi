@@ -73,6 +73,10 @@ unfolding in reasonable time.
 namespace Mumi.Displayed
 open Lean Meta Lean.Elab.MultiuniverseInductive
 
+/-- `addDecl`, what the kernel says of it given the declaration's name. -/
+private def addDeclNamed (d : Declaration) : CoreM Unit := do
+  try addDecl d catch e => throwError "{d.getNames}: {e.toMessageData}"
+
 /-- `k` with the binders of `xs` given the annotation `bi`. -/
 private def withInfos {α} (xs : Array Expr) (bi : BinderInfo → BinderInfo) (k : MetaM α) : MetaM α := do
   let infos ← xs.mapM fun x => do return (x.fvarId!, bi (← x.fvarId!.getDecl).binderInfo)
@@ -570,7 +574,7 @@ private def Ctx.forallMember (c : Ctx) (k : Nat) (body : Array Expr → Expr →
 private def Ctx.add (c : Ctx) (name : Name) (type value : Expr) (thm : Bool) : MetaM Unit := do
   let type ← mkForallFVars c.pre type
   let value ← mkLambdaFVars c.pre value
-  if thm then addDecl (.thmDecl { name, levelParams := c.lps, type, value })
+  if thm then addDeclNamed (.thmDecl { name, levelParams := c.lps, type, value })
   else addDef name c.lps type value (hints := some .abbrev)
 
 /-- One recursion of the data, over `scope`, at motives `mots` and with a minor
@@ -1393,7 +1397,7 @@ private def Ctx.addRecs (c : Ctx) : MetaM Unit := do
           let v := mkAppN (c.aux k "LEM") (idx ++ #[t] ++ extra ++ facts)
           return (← mkForallFVars (c.pre ++ idx.push t) concl, ← mkLambdaFVars (c.pre ++ idx.push t) v)
     let name := c.inp.out k
-    if mem.prop then addDecl (.thmDecl { name, levelParams := c.lps, type, value })
+    if mem.prop then addDeclNamed (.thmDecl { name, levelParams := c.lps, type, value })
     else addDef name c.lps type value
 
 /-- The joint recursion's rule at each constructor of a data member, `out_c : out … (X.c fields) =
@@ -1611,7 +1615,7 @@ def statementsOverNesting (np : Nat) (targets : Array Target) (base : Name) : Me
           table := table.push (c, args, holes, mkAppN (mkConst a lvls) ps)
     let spell := spellWith table
     let addAlias (name : Name) (type value : Expr) (prf : Bool) : MetaM Unit := do
-      if prf then addDecl (.thmDecl { name, levelParams := lps, type, value })
+      if prf then addDeclNamed (.thmDecl { name, levelParams := lps, type, value })
       else
         addDef name lps type value (hints := some .abbrev)
         setReducibleAttribute name
@@ -1829,7 +1833,7 @@ def joinOverLate (np : Nat) (written : Array Name) (cores : Array (Name × Name)
     let _ := cinfo
     let name := w
     if (← isProp statements[t]!) then
-      addDecl (.thmDecl { name, levelParams := lps, type := statements[t]!, value })
+      addDeclNamed (.thmDecl { name, levelParams := lps, type := statements[t]!, value })
     else
       addDef name lps statements[t]! value
     tagElim name
@@ -1900,14 +1904,14 @@ def joinOverLate (np : Nat) (written : Array Name) (cores : Array (Name × Name)
   for k in [:late.size] do
     let w := late[k]!
     let some t := (Array.range targets.size).find? fun q => targets[q]!.out == w ++ `rec | continue
-    addDecl (.thmDecl { name := w ++ `rec, levelParams := lps, type := statements[t]!
-                        value := ← lateValue t (overShadowName (w ++ `rec)) })
+    addDeclNamed (.thmDecl { name := w ++ `rec, levelParams := lps, type := statements[t]!
+                             value := ← lateValue t (overShadowName (w ++ `rec)) })
     tagElim (w ++ `rec)
   for i in [:lateCopies.size] do
     let t := written.size + coreCopies.size + i
     let old := overShadowName (Name.mkStr late[0]! s!"rec_{i + 1}")
-    addDecl (.thmDecl { name := targets[t]!.out, levelParams := lps, type := statements[t]!
-                        value := ← lateValue t old })
+    addDeclNamed (.thmDecl { name := targets[t]!.out, levelParams := lps, type := statements[t]!
+                             value := ← lateValue t old })
     tagElim targets[t]!.out
 
 /-! ## At what a lowered `Prop` member nests
@@ -2052,7 +2056,7 @@ def addRecsOverShadows (np : Nat) (written : Array Name) : MetaM Unit := do
         mkLambdaFVars (front ++ majors) (mkAppN (mkConst (overShadowName out) us)
           (front.extract 0 np ++ rawMots ++ rawMins ++ majors))
     if (bare t).prop && (← isProp statements[t]!) then
-      addDecl (.thmDecl { name := out, levelParams := lps, type := statements[t]!, value })
+      addDeclNamed (.thmDecl { name := out, levelParams := lps, type := statements[t]!, value })
     else
       addDef out lps statements[t]! value
     declared := declared.push t
