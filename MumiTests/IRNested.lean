@@ -104,7 +104,7 @@ def sizes : List U → Nat :=
     1 (fun _ ih => ih + 1) (fun _ ih => ih + 1) (fun _ _ ih _ => ih + 1)
     0 (fun _ _ ih ihs => ih + ihs) 0 (fun _ ih => ih)
 
-example (a : U) (b : El a → U) : size (.pi a b) = size a + 1 := rfl
+example (a : U) (b : El a → U) : size (.pi a b) = size a + 1 := by simp [size]
 example (a : U) (as : List U) : sizes (a :: as) = size a + sizes as := rfl
 example (fs : List U) : size (.tuple fs) = sizes fs + 1 := by
   simp only [size, sizes, U.rec_tuple]
@@ -368,14 +368,14 @@ decreasing_by
 
 -- its equations are the native ones: no hypothesis about the view the match runs through
 /--
-info: PromotedNested.R.size.eq_2 {n : Nat} (x_1 : List (R n)) :
-  (R.mk n x_1).size =
+info: PromotedNested.R.size.eq_2 {n : Nat} (x_2 : List (R n)) :
+  (R.mk n x_2).size =
     1 +
       (List.map
           (fun x =>
             match x with
             | ⟨x, property⟩ => x.size)
-          x_1.attach).sum
+          x_2.attach).sum
 -/
 #guard_msgs in
 #check R.size.eq_2

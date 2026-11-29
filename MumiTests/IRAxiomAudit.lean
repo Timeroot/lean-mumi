@@ -33,9 +33,10 @@ run_meta do
     let csimpLemma := n.getString! == "_mumi_impl_eq"
     for a in axioms do
       -- lower mode: the reflection axiom, and `funext` (`Quot.sound`) in deriving the closure
-      -- of its flagged stages from the axiom's (`IR.model`), by which decoders reduce on
-      -- closed values
-      unless (isLower && (a == ``IR.mahlo || a == ``Quot.sound)) || (stockInjectivity && a == ``propext) ||
+      -- of its flagged stages from the axiom's (`IR.model`); on the nightly kernel, also
+      -- `Classical.choice` (`propext` with it), by which `Acc.rec'` and `WellFounded.fix` are
+      -- stated (lean4#14892), the stage engine's recursion
+      unless (isLower && (a == ``IR.mahlo || a == ``Quot.sound || a == ``Classical.choice || a == ``propext)) || (stockInjectivity && a == ``propext) ||
           (csimpLemma && a == ``Quot.sound) do
         throwError "Unexpected axiom {a} in generated IR declaration {n}"
     if axioms.contains ``IR.mahlo then mahloUsers := mahloUsers + 1
@@ -46,10 +47,10 @@ run_meta do
 #guard_msgs in
 #print axioms IRUpper.U.rec
 
-/-- info: 'IRLower.U.rec' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'IRLower.U.rec' depends on axioms: [Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms IRLower.U.rec
 
-/-- info: 'IRMutualLower.Ctx.casesOn' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'IRMutualLower.Ctx.casesOn' depends on axioms: [Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms IRMutualLower.Ctx.casesOn

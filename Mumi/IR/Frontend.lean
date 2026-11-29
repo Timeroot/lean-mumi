@@ -489,7 +489,7 @@ def emit (s : String) : CommandElabM Unit := do
   let (s, listed) ← publicForm s
   trace[Mumi.ir] "{s}"
   -- the declarations as they go, where a block hangs (`MUMI_EMIT_LOG` set)
-  if let some f ← IO.getEnv "MUMI_EMIT_LOG" then IO.FS.withFile f .append fun h => h.putStrLn ("[emit] " ++ (s.take 160).toString)
+  if let some f ← IO.getEnv "MUMI_EMIT_LOG" then IO.FS.withFile f .append fun h => do h.putStrLn (s!"[emit {(← IO.monoMsNow) / 1000}] " ++ (if (← IO.getEnv "MUMI_EMIT_FULL").isSome then s else (s.take 160).toString))
   let stx ← match Parser.runParserCategory (← getEnv) `command s with
     | .ok t => pure t
     | .error e => throwError "IR frontend generated an invalid declaration:\n{s}\n{e}"
@@ -1397,7 +1397,7 @@ private def emitEquations (b : Block) (lower : Bool := false) : CommandElabM Uni
           ihs := ihs.push (← lambda f.domain (app ("@" ++ b.members[j]!.name.toString ++ ".rec") (args ++ #[applyDomain f.name.toString f.domain])))
       -- in lower mode the recursion takes one step by equation (`Mumi.IR.inductionW_roll`)
       let proof := if lower then
-          "by\n  unfold " ++ b.members[i]!.name.toString ++ ".rec\n  unfold " ++ aux b.members[0]!.name "_induction" ++ "\n  erw [Mumi.IR.inductionW_roll]\n  rfl"
+          "by\n  unfold " ++ b.members[i]!.name.toString ++ ".rec\n  unfold " ++ aux b.members[0]!.name "_induction" ++ "\n  erw [Mumi.IR.inductionW_roll]\n  first | ir_kernel_rfl | rfl"
         else "rfl"
       emit ("@[simp] theorem " ++ b.members[i]!.name.toString ++ ".rec_" ++ c.name.toString ++ " " ++ common ++ " " ++ (← fieldsDecl c.fields) ++ " : " ++ app ("@" ++ b.members[i]!.name.toString ++ ".rec") (args ++ #[ctorApp b i ci (names c.fields)]) ++ " = " ++ app (minor b i ci) (names c.fields ++ ihs) ++ " := " ++ proof)
   for i in [:b.members.size] do

@@ -56,6 +56,17 @@ open Lean Lean.Elab Lean.Elab.Command
 namespace Mumi
 
 open Lean Meta in
+/-- `congrArg motive eq : motive a = motive b` for `eq : a = b`, its ends given rather than read off
+`eq`'s type: `mkCongrArg` reads them after `whnf`, which in lower mode may be where Meta sees
+through a recursion the kernel does not unfold. -/
+meta def congrArgAt (motive a b eq : Expr) : MetaM Expr := do
+  let α ← inferType a
+  let mty ← whnf (← inferType motive)
+  let .forallE _ _ β _ := mty | throwError "congrArgAt: not a function{indentExpr motive}"
+  if β.hasLooseBVars then throwError "congrArgAt: a dependent function{indentExpr motive}"
+  return mkAppN (mkConst ``congrArg [← getLevel α, ← getLevel β]) #[α, β, a, b, motive, eq]
+
+open Lean Meta in
 /-- `e` with one definition unfolded where it computes first: under a projection, at the
 structure projected; else at its head. -/
 private meta partial def unfoldOnce (e : Expr) : MetaM (Option Expr) := do
@@ -83,7 +94,7 @@ private meta def ruledIn (cur : Expr) (short : String) : MetaM (Option (Expr × 
     let prf := mkConst rule (← ri.levelParams.mapM fun _ => mkFreshLevelMVar)
     let (ms, _, rty) ← forallMetaTelescope (← inferType prf)
     let some (_, l, r) := rty.eq? | continue
-    let some sub := cur.find? fun t => t.isAppOf k && t.getAppNumArgs == l.getAppNumArgs | continue
+    let some sub := cur.find? fun t => t.isAppOf k && t.getAppNumArgs == l.getAppNumArgs && !t.hasLooseBVars | continue
     unless ← isDefEq l sub do continue
     let eq ← instantiateMVars (mkAppN prf ms)
     if eq.hasMVar then continue
@@ -100,13 +111,31 @@ private meta def ruleThroughUnfolding (lhs rhs : Expr) (short : String) : MetaM 
   let mut cur := lhs
   for _ in [:12] do
     -- an eliminator with a rule at this constructor, applied in `cur`
-    let found ← ruledIn cur short
+    -- a constructor the frontend holds under `_nested_` (one with a field at a copy of `Eq`) is
+    -- that constructor in the frontend's eliminators
+    let found ← match ← ruledIn cur short with
+      | some f => pure (some f)
+      | none => ruledIn cur ("_nested_" ++ short)
     if let some (sub, eq, r) := found then
-      let body ← kabstract cur sub
-      let motive ← withLocalDeclD `z (← inferType sub) fun z => mkLambdaFVars #[z] (body.instantiate1 z)
-      let after := (body.instantiate1 r).headBeta
+      -- every occurrence, or where that does not type (one inside a proof already cast along the
+      -- rule, as a minor premise's may be), one at a time
+      let subTy ← inferType sub
+      let motiveAt (occs : Occurrences) : MetaM (Option (Expr × Expr)) := do
+        let body ← kabstract cur sub occs
+        unless body.hasLooseBVars do return none
+        let motive ← withLocalDeclD `z subTy fun z => mkLambdaFVars #[z] (body.instantiate1 z)
+        unless ← isTypeCorrect motive do return none
+        return some (motive, (body.instantiate1 r).headBeta)
+      let mut chosen ← motiveAt .all
+      if chosen.isNone then
+        for i in [1:9] do
+          if let some (m, after) ← motiveAt (.pos [i]) then
+            if ← isDefEq after rhs then
+              chosen := some (m, after)
+              break
+      let some (motive, after) := chosen | throwError "no motive at `{sub.getAppFn}` that types"
       unless ← isDefEq after rhs do throwError "past `{sub.getAppFn}`'s rule, not the right side"
-      let step ← mkCongrArg motive eq
+      let step ← congrArgAt motive sub r eq
       return ← mkExpectedTypeHint step (← mkEq lhs rhs)
     let some next ← unfoldOnce cur | throwError "no eliminator with a rule at `{short}` in{indentExpr lhs}"
     cur := next
@@ -173,8 +202,12 @@ meta def addPublishedRules (members : Array Name) (mem : Name) (ctors : Array Na
               continue
             margs := margs.push <| ← forallTelescope yty fun dom b => do
               let some k := motives.idxOf? b.getAppFn | throwError "a hypothesis at no motive"
-              let some m := members[k]? | throwError "a hypothesis at no member"
-              let recM := m ++ `rec
+              -- past the members, a copy's motive: its recursor is the first member's `rec_i`
+              let recM ← match members[k]? with
+                | some m => pure (m ++ `rec)
+                | none =>
+                  let some m0 := members[0]? | throwError "a hypothesis at no member"
+                  pure (Name.mkStr m0 s!"rec_{k + 1 - members.size}")
               unless (← getEnv).contains recM do throwError "no `{recM}`"
               -- the recursor past what is shared, at what the hypothesis' type says
               let f := mkAppN (mkConst recM us) (xs.extract 0 front)
@@ -606,12 +639,15 @@ private meta def rewriteOnce (names : Array Name) (e : Expr) : MetaM (Option (Ex
         let eq ← instantiateMVars (mkAppN prf ms)
         let r ← instantiateMVars r
         if !eq.hasMVar && !r.hasMVar then
-          let body ← kabstract e t
-          let motive ← withLocalDeclD `z (← inferType t) fun z => mkLambdaFVars #[z] (body.instantiate1 z)
-          -- only where the rest does not depend on it: `simp`'s and the peel's other steps go there
-          if ← isTypeCorrect motive then
-            if let some p ← (try some <$> mkCongrArg motive eq catch _ => pure none) then
-              return some ((body.instantiate1 r).headBeta, p)
+          let tTy ← inferType t
+          for body in #[← kabstract e t] do
+            unless body.hasLooseBVars do continue
+            let motive ← withLocalDeclD `z tTy fun z => mkLambdaFVars #[z] (body.instantiate1 z)
+            -- only where the rest does not depend on it: `simp`'s and the peel's other steps go there
+            unless ← isTypeCorrect motive do continue
+            let out := (body.instantiate1 r).headBeta
+            if let some p ← (try some <$> congrArgAt motive t r eq catch _ => pure none) then
+              return some (out, p)
       s.restore
   return none
 

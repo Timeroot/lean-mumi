@@ -1209,6 +1209,30 @@ private def Ctx.addQ (c : Ctx) (scope : Array Nat) : MetaM Unit := do
 private def Ctx.qAt (c : Ctx) (fs : Array Expr) (kinds : Array Kind) : MetaM (Array Expr) :=
   c.qParts fs kinds fun _ j _ args x => pure (mkAppN (c.aux j "Q") (args.push x))
 
+/-- `Q idx (X.c fields) = conjOf (qAt …)`: by the data recursor's rule at the constructor, where it
+has one -- at the universe a block is written at, a recursion unfolds only by equation since the
+kernel renovation (lean4#13851) -- and by `rfl` where not.  As `graphEqAt` for `G`. -/
+private def Ctx.qEqAt (c : Ctx) (s ci : Nat) (fs : Array Expr) : MetaM Expr := do
+  let (idx, self) ← c.ctorAt s ci fs
+  let lhs := mkAppN (c.aux s "Q") (idx.push self)
+  let rhs := conjOf (← c.qAt fs (← kindsOf c.inp fs))
+  let goal ← mkEq lhs rhs
+  let refl ← mkExpectedTypeHint (mkApp2 (mkConst ``Eq.refl [1]) (mkSort .zero) lhs) goal
+  let ctor := c.inp.members[s]!.ctors[ci]!
+  let rule := (c.inp.elim s "rec").appendAfter ("_" ++ ctor.getString!)
+  unless (← getEnv).contains rule do return refl
+  try
+    let ri ← getConstInfo rule
+    let prf := mkConst rule (← ri.levelParams.mapM fun _ => mkFreshLevelMVar)
+    let (ms, _, rty) ← forallMetaTelescope (← inferType prf)
+    let some (_, l, _) := rty.eq? | throwError "`{rule}` is no equation"
+    let some body ← withTransparency .all <| unfoldDefinition? lhs | throwError "`Q` does not unfold"
+    unless ← withTransparency .all <| isDefEq l body.headBeta do throwError "`{rule}` is not at `Q`"
+    let eq ← instantiateMVars (mkAppN prf ms)
+    if eq.hasMVar then throwError "`{rule}` at `Q` leaves holes"
+    mkExpectedTypeHint eq goal
+  catch _ => return refl
+
 /-- `JQ` for the members of `scope`. -/
 private def Ctx.addValueQ (c : Ctx) (scope : Array Nat) : MetaM Unit := do
   let lvl := mkLevelMax' (mkLevelSucc .zero) c.uLvl
@@ -1226,7 +1250,8 @@ private def Ctx.addValueQ (c : Ctx) (scope : Array Nat) : MetaM Unit := do
     let m := c.minorOf[s]![ci]!
     let mty ← instantiateForall (← inferType m) fs
     let parts ← c.qAt fs kinds
-    withLocalDeclD `q (conjOf parts) fun q => do
+    withLocalDeclD `q (mkAppN (c.aux s "Q") (idx.push self)) fun q0 => do
+    let q := mkApp4 (mkConst ``Eq.mp [.zero]) (mkAppN (c.aux s "Q") (idx.push self)) (conjOf parts) (← c.qEqAt s ci fs) q0
     let mut known := #[]
     let mut fieldsAt := #[]
     let mut supplied := #[]
@@ -1269,7 +1294,7 @@ private def Ctx.addValueQ (c : Ctx) (scope : Array Nat) : MetaM Unit := do
         return supplied[n]!) mty kinds.toList #[]
     let α := mkAppN (c.motiveOf s) (idx.push self)
     let β ← withLocalDeclD `r α fun r => mkLambdaFVars #[r] (mkAppN (c.aux s "G") (idx ++ #[self, r]))
-    mkLambdaFVars #[q] (mkApp4 (mkConst ``PSigma.mk [c.uLvl, .zero]) α β val gproof)
+    mkLambdaFVars #[q0] (mkApp4 (mkConst ``PSigma.mk [c.uLvl, .zero]) α β val gproof)
   for s in scope do
     let recS ← c.dataRec s lvl
     let value ← c.overMember s fun idx x => pure (mkAppN recS (c.ps ++ mots ++ minors ++ idx ++ #[x]))
@@ -1298,7 +1323,9 @@ private def Ctx.addAll (c : Ctx) : MetaM Unit := do
         else
           minorLambda mty nf fun fs ihs => do
             let kinds ← kindsOf c.inp fs
-            return conjIntro (← c.qAt fs kinds) ihs
+            let (idx, self) ← c.ctorAt k ci fs
+            return mkApp4 (mkConst ``Eq.mpr [.zero]) (mkAppN (c.aux k "Q") (idx.push self)) (conjOf (← c.qAt fs kinds))
+              (← c.qEqAt k ci fs) (conjIntro (← c.qAt fs kinds) ihs)
   for k in ks do
     let recK ← recOfMember k
     let value ← c.overMember k fun idx x => pure (mkAppN recK (c.ps ++ mots ++ minors ++ idx ++ #[x]))
@@ -1369,6 +1396,86 @@ private def Ctx.addRecs (c : Ctx) : MetaM Unit := do
     if mem.prop then addDecl (.thmDecl { name, levelParams := c.lps, type, value })
     else addDef name c.lps type value
 
+/-- The joint recursion's rule at each constructor of a data member, `out_c : out … (X.c fields) =
+m fields (out … at the fields)`, where the data recursion has its own as an equation (`X.rec_c`):
+at the universe a block is written at, where a recursion unfolds only by equation since the kernel
+renovation (lean4#13851).  `out` is `(J …).1`, `J` the data recursion at the minor premises
+`addValue` makes, each a pair whose first half is the written minor premise at the recursion's
+values, so the rule is the data recursion's under `PSigma.fst`.  Where it cannot be stated so, none
+is added. -/
+private def Ctx.addRules (c : Ctx) : MetaM Unit := do
+  let lvls := c.lps.map mkLevelParam
+  let fstOf (α β p : Expr) : Expr := mkApp3 (mkConst ``PSigma.fst [c.uLvl, .zero]) α β p
+  for k in c.targets do
+    let mem := c.inp.members[k]!
+    if mem.prop then continue
+    for ci in [:mem.ctors.size] do
+      let ctor := mem.ctors[ci]!
+      let rule := (c.inp.elim k "rec").appendAfter ("_" ++ ctor.getString!)
+      unless (← getEnv).contains rule do continue
+      let name := (c.inp.out k).appendAfter ("_" ++ ctor.getString!)
+      if (← getEnv).contains name then continue
+      let env ← getEnv
+      try
+        let ctorTy ← instantiateForall (← inferType (← constAt ctor)) c.ps
+        let (type, value) ← forallTelescope ctorTy fun fs _ => do
+          let (idx, self) ← c.ctorAt k ci fs
+          let lhs := mkAppN (mkConst (c.inp.out k) lvls) (c.pre ++ idx.push self)
+          let j := mkAppN (c.aux k "J") (idx.push self)
+          let ri ← getConstInfo rule
+          let prf := mkConst rule (← ri.levelParams.mapM fun _ => mkFreshLevelMVar)
+          let (ms, _, rty) ← forallMetaTelescope (← inferType prf)
+          let some (_, l, _) := rty.eq? | throwError "`{rule}` is no equation"
+          -- `J` is the data recursion, or `JQ` at `QALL` (`buildAll`): the rule at the function
+          let eqJ ← if ← isDefEq l j then instantiateMVars (mkAppN prf ms) else do
+            let some jb ← unfoldDefinition? j | throwError "`J` does not unfold"
+            let jb := jb.headBeta
+            unless jb.isApp do throwError "`{rule}` is not at `J`"
+            unless ← isDefEq l jb.appFn! do throwError "`{rule}` is not at `J`"
+            mkCongrFun (← instantiateMVars (mkAppN prf ms)) jb.appArg!
+          if eqJ.hasMVar then throwError "`{rule}` at `J` leaves holes"
+          let jty ← whnfCore (← inferType j)
+          let .app (.app _ α) β := jty | throwError "not a pair: {jty}"
+          let fstFn ← withLocalDeclD `p jty fun p => mkLambdaFVars #[p] (fstOf α β p)
+          let eq ← mkCongrArg fstFn eqJ
+          let some (_, _, r) := (← instantiateMVars (← inferType eq)).eq? | throwError "no equation"
+          let r ← Core.betaReduce r
+          -- the first half of the pair the minor premise makes
+          let r := if r.isAppOfArity ``PSigma.fst 3 && r.appArg!.isAppOfArity ``PSigma.mk 4 then
+              r.appArg!.appFn!.appArg! else r
+          -- the recursion's values at the fields, as the joint recursion's
+          let recName := l.getAppFn.constName!
+          let r ← Meta.transform r (post := fun e => do
+            unless e.isAppOfArity ``PSigma.fst 3 do return .continue
+            let p := e.appArg!
+            let head := p.getAppFn
+            let isJ := head.isConst && (head.constName! == recName ||
+              (c.inp.members.size.fold (init := false) fun j _ acc => acc || head.constName! == auxName c.inp j "J" ||
+                head.constName! == auxName c.inp j "JQ" || head.constName! == c.inp.elim j "rec"))
+            unless isJ do return .continue
+            -- the major premise: last, or before the proof of `Q` there (`JQ`)
+            let memberOf (x : Expr) : MetaM (Option (Nat × Expr)) := do
+              let xty ← instantiateMVars (← inferType x)
+              let .const xn _ := xty.getAppFn | return none
+              return (c.inp.members.findIdx? (·.name == xn)).map (·, xty)
+            let args := p.getAppArgs
+            let some x := (← (args.size - 1 |> fun n => [n, n - 1]).findSomeM? fun i => do
+                return (← memberOf args[i]!).map fun _ => args[i]!) | return .continue
+            let some (j, xty) ← memberOf x | return .continue
+            let idx' := xty.getAppArgs.extract c.np xty.getAppNumArgs
+            return .done (mkAppN (mkConst (c.inp.out j) lvls) (c.pre ++ idx'.push x)))
+          let stmt ← mkEq lhs r
+          return (← mkForallFVars fs stmt, ← mkLambdaFVars fs (← mkExpectedTypeHint eq stmt))
+        c.add name type value true
+        -- a public recursor's rule as the frontend states its own: protected, `@[simp]`
+        unless (c.inp.out k).getString!.startsWith "_" do
+          modifyEnv fun env => addProtected env name
+          let simpAttr ← ofExcept <| getAttributeImpl (← getEnv) `simp
+          simpAttr.add name default .global
+      catch e =>
+        setEnv env
+        trace[Mumi] "no rule `{name}`: {e.toMessageData}"
+
 /-- Build the joint recursor of a block, or say why it cannot be. -/
 private def build (inp : Input) (higher := false) : MetaM Unit := withSpec inp fun c => do
   -- the data's recursions, in the order the frontend declared them
@@ -1390,6 +1497,7 @@ private def build (inp : Input) (higher := false) : MetaM Unit := withSpec inp f
   for sc in propScopes do c.addLem sc
   for scope in scopes do c.addValue scope
   c.addRecs
+  c.addRules
 
 /-- As `build`, by the frontend's induction over everything: a datum no index names. -/
 private def buildAll (inp : Input) (higher := false) : MetaM Unit := withSpec inp fun c => do
@@ -1406,6 +1514,7 @@ private def buildAll (inp : Input) (higher := false) : MetaM Unit := withSpec in
   for scope in scopes do c.addValueQ scope
   c.addAll
   c.addRecs
+  c.addRules
 
 /-! ## Over what a block nests
 

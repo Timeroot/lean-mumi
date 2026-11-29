@@ -2262,7 +2262,7 @@ private def pieceScript (b : Block) (m : Member) : String :=
 which takes its step by equation (`Mumi.IR.inductionW_roll`). -/
 private def recScript (b : Block) (i : Nat) : String :=
   "unfold " ++ elimName b b.members[i]! "rec" ++ "; unfold " ++ indName b (groupOf b i) ++
-    "; erw [Mumi.IR.inductionW_roll]; rfl"
+    "; erw [Mumi.IR.inductionW_roll]; first | ir_kernel_rfl | rfl"
 
 /-- An equation that is `rfl` where the encoding reduces.  One universe up it
 is stated as a theorem and elaborated as any other.  At the universe the block
@@ -2483,7 +2483,7 @@ private def emitSolo (b : Block) : CommandElabM Unit := do
       let c := m.ctors[ci]!
       let result ← c.pubResult.mapM resultText
       emitEquation b (elimName b m "casesOn" ++ "_" ++ c.name.toString) (ps ++ " " ++ mot ++ " " ++ join minors ++ " " ++ (← fieldsDecl c)) (app ("@" ++ elimName b m "casesOn") (pArgs b ++ #["motive"] ++ result ++ #[ctorApp b i ci (fieldNames c)] ++ minorNames) ++ " = " ++ app ("@" ++ minor b i ci) (fieldNames c))
-        (script := "unfold " ++ elimName b m "casesOn" ++ "; " ++ recScript b i)
+        (script := "first | (unfold " ++ elimName b m "casesOn" ++ "; rw [" ++ elimName b m "rec" ++ "_" ++ c.name.toString ++ "] <;> rfl) | (unfold " ++ elimName b m "casesOn" ++ "; " ++ recScript b i ++ ")")
 
 /-! ## Lower mode: the carrier at `Type u`
 
@@ -2876,8 +2876,8 @@ private def emitLowerSemantics (b : Block) (order : Array (Sum Nat Nat)) : Comma
       emitL ("def " ++ trName m ++ " " ++ ps ++ " {_ir_i _ir_j : " ++ iAt b k ++ "} (_ir_h : _ir_i = _ir_j) (_ir_v : " ++ semAt b k atI ++ ") : " ++ semAt b k atJ ++ " := @Eq.rec " ++ par (iAt b k) ++ " _ir_i (fun _ir_j _ => " ++ semAt b k atJ ++ ") _ir_v _ir_j _ir_h")
       -- a decode's transport at an equal decode: a constructor's decode is its piece by equation
       emitL ("theorem " ++ trName m ++ "_heq " ++ ps ++ " {_ir_i _ir_j : " ++ iAt b k ++ "} (_ir_h : _ir_i = _ir_j) (_ir_v : " ++ semAt b k atI ++ ") : HEq " ++ par (withParams b (trName m) #["_ir_h", "_ir_v"]) ++ " _ir_v := by subst _ir_h; rfl")
-      emitL ("theorem " ++ trName m ++ "_heq_iff " ++ ps ++ " {α : Sort _} {_ir_i _ir_j : " ++ iAt b k ++ "} (_ir_h : _ir_i = _ir_j) (_ir_v : " ++ semAt b k atI ++ ") (_ir_w : α) : HEq " ++ par (withParams b (trName m) #["_ir_h", "_ir_v"]) ++ " _ir_w ↔ HEq _ir_v _ir_w := by subst _ir_h; rfl")
-      emitL ("theorem " ++ trName m ++ "_heq_iff' " ++ ps ++ " {α : Sort _} {_ir_i _ir_j : " ++ iAt b k ++ "} (_ir_h : _ir_i = _ir_j) (_ir_v : " ++ semAt b k atI ++ ") (_ir_w : α) : HEq _ir_w " ++ par (withParams b (trName m) #["_ir_h", "_ir_v"]) ++ " ↔ HEq _ir_w _ir_v := by subst _ir_h; rfl")
+      emitL ("theorem " ++ trName m ++ "_heq_iff " ++ ps ++ " {_ir_α : Sort _} {_ir_i _ir_j : " ++ iAt b k ++ "} (_ir_h : _ir_i = _ir_j) (_ir_v : " ++ semAt b k atI ++ ") (_ir_w : _ir_α) : HEq " ++ par (withParams b (trName m) #["_ir_h", "_ir_v"]) ++ " _ir_w ↔ HEq _ir_v _ir_w := by subst _ir_h; rfl")
+      emitL ("theorem " ++ trName m ++ "_heq_iff' " ++ ps ++ " {_ir_α : Sort _} {_ir_i _ir_j : " ++ iAt b k ++ "} (_ir_h : _ir_i = _ir_j) (_ir_v : " ++ semAt b k atI ++ ") (_ir_w : _ir_α) : HEq _ir_w " ++ par (withParams b (trName m) #["_ir_h", "_ir_v"]) ++ " ↔ HEq _ir_w _ir_v := by subst _ir_h; rfl")
       emitL ("theorem " ++ trName m ++ "_dec " ++ ps ++ " {_ir_d _ir_d' : " ++ atParams b (dName m) ++ "} (_ir_e : _ir_d = _ir_d') {_ir_j : " ++ iAt b k ++ "} (_ir_h : _ir_d._ir_at = _ir_j) : " ++ withParams b (trName m) #["_ir_h", "_ir_d._ir_val"] ++ " = " ++ withParams b (trName m) #["(_ir_e ▸ _ir_h)", "_ir_d'._ir_val"] ++ " := by subst _ir_e; rfl")
   -- one semantic value per constructor; a copy's first, which another's index may name
   -- (`A.pair (b : B [A.nil])`)
@@ -5703,7 +5703,11 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
                         let body ← kabstract goal sub
                         let motive ← withLocalDeclD `z (← inferType sub) fun z => mkLambdaFVars #[z] (body.instantiate1 z)
                         let lvl ← getLevel goal
-                        let h ← mkEqSymm (← mkCongrArg motive eq)
+                        -- the ends stated, not read off the rule's type, which `whnf` may have unfolded
+                        let subTy ← inferType sub
+                        let cg := Lean.mkAppN (Lean.mkConst ``congrArg [← getLevel subTy, lvl.succ])
+                          #[subTy, Lean.mkSort lvl, sub, r, motive, eq]
+                        let h ← mkEqSymm cg
                         out := Lean.mkApp4 (Lean.mkConst ``cast [lvl]) (motive.beta #[r]) goal h out
               mkLambdaFVars args out
             remaining := body.instantiate1 v
@@ -5721,7 +5725,8 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
             mkLambdaFVars (front ++ majors) (Lean.mkAppN (Lean.mkConst (ns ++ m.name ++ `_nested_joint) us)
               (front.extract 0 np ++ rawMots ++ rawMins ++ majors))
         if m.prop then
-          Lean.addDecl (.thmDecl { name, levelParams := lps, type := statements[t]!, value })
+          try Lean.addDecl (.thmDecl { name, levelParams := lps, type := statements[t]!, value })
+          catch e => throwError "`{name}`: {e.toMessageData}"
         else
           Lean.Elab.MultiuniverseInductive.addDef name lps statements[t]! value (compile := false)
           Mumi.compileOrNoncomputable name
@@ -5803,6 +5808,37 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
         `(Lean.Parser.Tactic.tacticSeq| congr 1 <;> first
             | rfl | assumption | exact HEq.rfl
             | exact Mumi.heq_of_proofs (by congr) _ _)
+      -- the rule of the recursion over a copy at the constructor `e` steps to, and that
+      -- constructor's value, beta reduced: `copy._nested_joint_c`, which `Mumi.Displayed` states
+      -- where the recursion steps only by equation
+      let jointRuleAt (joint : Name) (L : Lean.Expr) : Lean.MetaM (Option (Lean.Expr × Lean.Expr)) := do
+        let L ← Lean.instantiateMVars L
+        unless L.getAppFn.isConstOf joint do return none
+        let copy := joint.getPrefix
+        let mut x := L.appArg!
+        let isCtorApp (e : Lean.Expr) : Lean.MetaM Bool := do
+          let .const n _ := e.getAppFn | return false
+          return (← Lean.getEnv).contains (copy ++ Name.mkSimple ("_nested_joint_" ++ n.getString!)) && n.getPrefix == copy
+        for _ in [:8] do
+          if ← isCtorApp x then break
+          let x' ← whnfCore x
+          if x' != x then
+            x := x'
+          else
+            let some x'' ← Lean.Meta.unfoldDefinition? x | return none
+            x := x''
+        unless ← isCtorApp x do return none
+        let .const cn _ := x.getAppFn | return none
+        let rule := copy ++ Name.mkSimple ("_nested_joint_" ++ cn.getString!)
+        let ri ← Lean.getConstInfo rule
+        let prf := Lean.mkConst rule (← ri.levelParams.mapM fun _ => mkFreshLevelMVar)
+        let (ms, _, rty) ← forallMetaTelescope (← inferType prf)
+        let some (_, l, r) := rty.eq? | return none
+        let target := Lean.mkAppN L.getAppFn (L.getAppArgs.pop.push x)
+        unless ← isDefEq l target do return none
+        let eq ← Lean.instantiateMVars (Lean.mkAppN prf ms)
+        if eq.hasMVar then return none
+        return some (eq, (← Core.betaReduce (← Lean.instantiateMVars r)))
       -- the recursion over a copy agrees with the nesting's at `ofOrig`
       let agreeName (i : Nat) : Name := copyName i ++ `_joint_ofOrig
       -- the raw recursion's value at a field of a member or a copy
@@ -5855,7 +5891,7 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
             ms.mapIdxM fun w mk => do
               let nf := (← Lean.getConstInfoCtor ii.ctors[w]!).numFields
               forallBoundedTelescope (← inferType mk) nf fun fs rest => do
-                forallTelescope rest fun ihs _ => do
+                forallTelescope rest fun ihs tgt => do
                   -- the two readings of the minor premise
                   let mut vals1 := #[]
                   let mut hyps1 := #[]
@@ -5892,12 +5928,32 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
                   let pf ← withLocalDeclsD decls fun hs => do
                     let p ← proving goal script
                     mkLambdaFVars hs p
-                  mkLambdaFVars (fs ++ ihs) (Lean.mkAppN pf haveVals)
+                  let pf := Lean.mkAppN pf haveVals
+                  -- at the universe written, the copy's recursion steps by its rule, not by `rfl`
+                  let pf ← try (do
+                      let tgt := (← Lean.instantiateMVars tgt).headBeta
+                      let some (_, L, _, _) := tgt.heq? | return pf
+                      let some (ruleEq, rr) ← jointRuleAt (copy ++ `_nested_joint) L | return pf
+                      let mut layers := #[]
+                      let mut cur := rr
+                      while cur.isAppOfArity ``cast 4 do
+                        layers := layers.push cur
+                        cur := cur.appArg!
+                      let mut proof := pf
+                      for layer in layers.reverse do
+                        let args := layer.getAppArgs
+                        let ch := Lean.mkApp4 (Lean.mkConst ``cast_heq [layer.getAppFn.constLevels!.head!]) args[0]! args[1]! args[2]! args[3]!
+                        proof ← mkHEqTrans ch proof
+                      let full ← mkHEqTrans (← mkAppM ``heq_of_eq #[ruleEq]) proof
+                      mkExpectedTypeHint full tgt)
+                    catch _ => pure pf
+                  mkLambdaFVars (fs ++ ihs) pf
           let x := majors.back!
           return (← mkForallFVars (front ++ majors) (← heqAt x),
             ← mkLambdaFVars (front ++ majors)
               (Lean.mkAppN (Lean.mkConst (Lean.mkRecName ind) recVs) (args ++ #[motive] ++ kMin ++ own)))
-        Lean.addDecl (.thmDecl { name := agreeName i, levelParams := lps, type := stmtTy, value })
+        try Lean.addDecl (.thmDecl { name := agreeName i, levelParams := lps, type := stmtTy, value })
+        catch e => throwError "`{agreeName i}`: {e.toMessageData}"
       -- a proof over a copy: its index is the original's through the round trip, the value displayed
       -- there what the nesting's recursion computes by the agreement
       for t in [:written.size] do
@@ -5947,7 +6003,8 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
             let along := Lean.mkAppN (Lean.mkConst `Mumi.motive_along [← getLevel α, ← getLevel vTy])
               #[α, β, R, mot, aArgs[0]!, a, e, aArgs[1]!, bArgs[1]!, H, aArgs[2]!, major, proof]
             mkLambdaFVars (front ++ majors) along
-        Lean.addDecl (.thmDecl { name := targets[t]!.out, levelParams := lps, type := statements[t]!, value })
+        try Lean.addDecl (.thmDecl { name := targets[t]!.out, levelParams := lps, type := statements[t]!, value })
+        catch e => throwError "`{targets[t]!.out}`: {e.toMessageData}"
       -- the rule at a constructor with a field at a copy
       for t in [:written.size] do
         let m := written[t]!
@@ -5966,7 +6023,6 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
               let hasCopy ← fs.anyM fun f => do
                 let fty ← Lean.instantiateMVars (← inferType f)
                 return (atOf ps fty).any (· ≥ written.size)
-              unless hasCopy do return (Lean.Expr.const ``True [], none)
               let idx := res.getAppArgs.extract np res.getAppNumArgs
               let self := Lean.mkAppN (← cst pub) (ps ++ fs)
               let lhs := Lean.mkAppN (Lean.mkConst targets[t]!.out us) (front ++ idx.push self)
@@ -6012,7 +6068,27 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
                 match fuel, e.getAppFn.isConstOf ``cast, e.getAppNumArgs with
                 | fuel + 1, true, 4 => strip e.appArg! fuel (acc.push e)
                 | _, _, _ => acc
-              let layers := strip reduced fs.size #[]
+              -- at the universe written, the raw recursion steps by its rule, not by `rfl`
+              let jr ← try (do
+                  let some L ← Lean.Meta.unfoldDefinition? lhs | pure none
+                  jointRuleAt (ns ++ m.name ++ `_nested_joint) L.headBeta)
+                catch _ => pure none
+              -- a constructor with no field at a copy: the raw recursion's rule is the rule, where the
+              -- recursion steps only by equation; by `rfl` where it steps by itself
+              unless hasCopy do
+                unless b.lower do return (Lean.Expr.const ``True [], none)
+                let some (eq, rr) := jr | return (Lean.Expr.const ``True [], none)
+                -- the raw recursion's values at the fields, as the public recursion's
+                let nPre := np + rawMots.size + rawMins.size
+                let rr := rr.replace fun e => Id.run do
+                  let .const fn _ := e.getAppFn | return none
+                  let some q := written.findIdx? (ns ++ ·.name ++ `_nested_joint == fn) | return none
+                  let args := e.getAppArgs
+                  unless args.size > nPre do return none
+                  return some (Lean.mkAppN (Lean.mkConst targets[q]!.out us) (front ++ args.extract nPre args.size))
+                let ty ← mkEq lhs rr
+                return (← mkForallFVars (front ++ fs) ty, some (← mkLambdaFVars (front ++ fs) (← mkExpectedTypeHint eq ty)))
+              let layers := strip ((jr.map (·.2)).getD reduced) fs.size #[]
               let innermost := (layers.back?.map (·.appArg!)).getD (Lean.mkAppN mpub (vals1 ++ hyps1))
               let inner ← mkHEq innermost rhs
               -- with proofs over a copy among the arguments, no congruence goes through them: the
@@ -6098,13 +6174,16 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
                 let args := layer.getAppArgs
                 let ch := Lean.mkApp4 (Lean.mkConst ``cast_heq [layer.getAppFn.constLevels!.head!]) args[0]! args[1]! args[2]! args[3]!
                 proof ← mkHEqTrans ch proof
+              if let some (eq, _) := jr then proof ← mkHEqTrans (← mkHEqOfEq eq) proof
               let body ← mkEqOfHEq proof
               let ty ← mkEq lhs rhs
               return (← mkForallFVars (front ++ fs) ty, some (← mkLambdaFVars (front ++ fs) body))
           let some value := value? | continue
           let short := pub.getString!
           let name := ns ++ m.name ++ named s!"rec_{short}"
-          Lean.addDecl (.thmDecl { name, levelParams := lps, type := rule, value })
+          if (← Lean.getEnv).contains name then continue
+          try Lean.addDecl (.thmDecl { name, levelParams := lps, type := rule, value })
+          catch e => throwError "`{name}`: {e.toMessageData}"
       for t in targets do
         Lean.Elab.MultiuniverseInductive.markElabAsElim t.out
       -- as `publishAround` has them
@@ -6165,6 +6244,8 @@ private def publishEquationsOverNesting (b : Block) (dn : Denested) (ns : Name) 
       unless (← getEnv).contains src do continue
       let s := #["rec_", "induct_", "casesOn_"].foldl (init := s) fun s h =>
         if s.startsWith h then h ++ strip (s.drop h.length).toString else s
+      -- `rec_c` and `rec_<stripped c>` are one name where `c` has nothing to strip
+      if (← getEnv).contains (n ++ Name.mkSimple s) then continue
       Mumi.restateOverOriginals held levels src (n ++ Name.mkSimple s) (mark := false) (done := done)
     for (s, ind) in [("induct", true), ("casesD", false)] do
       if (← getEnv).contains (n ++ Name.mkSimple s) then
@@ -7067,6 +7148,8 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
           "have _ir_H_" ++ f.name.toString ++ " := " ++ h]
       -- argument by argument: a copy-typed field by its round trip, its hypothesis by the agreement
       -- a minor premise cast by the copies' `toOrig` rules in lower mode: `HEq` to itself
+      -- the raw minor premise's casts, which the rule leaves outside, off first
+      steps := steps.push "repeat refine HEq.trans (cast_heq _ _) ?_"
       steps := steps.push ("congr 1 <;> first | rfl | assumption | exact HEq.rfl | exact cast_heq _ _ | exact (cast_heq _ _).symm | mumi_peel [" ++
         String.intercalate ", " toOrigEqs.toList ++ "]")
       -- every field named, the implicit ones by `@`

@@ -1692,7 +1692,7 @@ def LVal {Γ : LCtx} : LTy Γ → Type
   | .pi _ _ => Nat
 end
 
-example (Γ A) : LEl (.ext Γ A) = LEl Γ := rfl
+example (Γ A) : LEl (.ext Γ A) = LEl Γ := by simp
 example (Γ A) : LCtx.nil ≠ LCtx.ext Γ A := fun h => LCtx.noConfusion h
 example {Γ} (A B) : LTy.base (Γ := Γ) ≠ LTy.pi A B := fun h => LTy.noConfusion h
 example {Γ} (A B) : LTy.base (Γ := Γ) ≠ LTy.pi A B := fun h => LTy.noConfusion rfl (heq_of_eq h)

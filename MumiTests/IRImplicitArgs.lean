@@ -131,8 +131,8 @@ def size {Γ : Ctx} {A : Ty Γ} (t : Tm Γ A) : Nat :=
   Tm.rec (motive_1 := fun _ => Unit) (motive_2 := fun _ _ => Unit) (motive_3 := fun _ _ _ => Nat)
     () (fun _ _ _ _ => ()) (fun {_} _ => ()) (fun {_} _ _ _ _ _ => ())
     (fun {_} {_} {_} _ _ _ _ ih => ih + 1) (fun ⦃_⦄ {_} _ _ _ _ ihf ihx => ihf + ihx + 1) t
-example (Γ : Ctx) (A : Ty Γ) (B : Ty (.snoc Γ A)) (t : Tm (.snoc Γ A) B) : size (Tm.lam t) = size t + 1 := rfl
-example (Γ : Ctx) (A : Ty Γ) (f : Tm Γ (.pi A .base)) (x : Tm Γ A) : size (Tm.app f x) = size f + size x + 1 := rfl
+example (Γ : Ctx) (A : Ty Γ) (B : Ty (.snoc Γ A)) (t : Tm (.snoc Γ A) B) : size (Tm.lam t) = size t + 1 := by simp [size]
+example (Γ : Ctx) (A : Ty Γ) (f : Tm Γ (.pi A .base)) (x : Tm Γ A) : size (Tm.app f x) = size f + size x + 1 := by simp [size] <;> omega
 theorem Tm.t {Γ : Ctx} {A : Ty Γ} (t : Tm Γ A) : True := by
   induction t with
   | lam t ih => trivial
