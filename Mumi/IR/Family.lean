@@ -2403,12 +2403,17 @@ private def emitEquation (b : Block) (name binders stmt : String) (nested := fal
 private def emitEquations (b : Block) : CommandElabM Unit := do
   let ps ← paramsDecl b
   let (rules, _, _, _) ← nestedNames b
+  let env ← getEnv
+  let ns ← getCurrNamespace
   let decoderEqs := String.intercalate ", " <| b.decoders.toList.flatMap fun d =>
     b.members[d.target]!.ctors.toList.map fun c => d.name.toString ++ "_" ++ c.name.toString
   for j in [:b.decoders.size] do
     let d := b.decoders[j]!
     for ci in [:b.members[d.target]!.ctors.size] do
       let c := b.members[d.target]!.ctors[ci]!
+      -- only this constructor's piece unfolded: the others are what the rules close an index by
+      let piece := pieceName b.members[d.target]! c
+      let hasPiece := !b.members[d.target]!.prop && env.contains (ns ++ piece.toName)
       let result ← c.pubResult.mapM resultText
       -- in lower mode a clause at an earlier decoder's value (`0 : El Γ (.nat Γ)`) is that only
       -- by the earlier decoder's rule: the whole of it cast as well as its pairs
@@ -2422,6 +2427,9 @@ private def emitEquations (b : Block) : CommandElabM Unit := do
           -- where a decoder's value is typed by another's (`h : … → g l b → Type`), the semantics at
           -- the constructor rewritten everywhere at once, the decoders read as its projections
           "(dsimp -proj only [" ++ String.intercalate ", " (b.decoders.toList.map (·.name.toString)) ++ "]; mumi_gen [" ++ String.intercalate ", " (rules.toList.map toString) ++ "]; (repeat mumi_gen [" ++ String.intercalate ", " (rules.toList.map toString) ++ "]); first | ir_kernel_rfl | mumi_peel [" ++ String.intercalate ", " (rules.toList.map toString) ++ "]) | " ++
+          -- where a piece's value is a field's, read out of a cast (`(cast ⋯ (_ir_Ty_sem _ C))._ir_out0`):
+          -- the pieces unfolded, then the cast's index against the field's by the rules
+          (if b.lower && hasPiece then "(dsimp only [" ++ piece ++ "]; mumi_idx [" ++ String.intercalate ", " (rules.toList.map toString) ++ "]) | " else "") ++
           "mumi_peel [" ++ String.intercalate ", " (rules.toList.map toString) ++ "] | (" ++
           heqScript b (rules.map toString) ++ ")")
   for i in dataMembers b do

@@ -613,7 +613,7 @@ example (Γ : Ctx) (A : Ty Γ) (B : Ty (.ext Γ A)) (f : Nat → Ty (.ext (.ext 
     El _ (.deep Γ A B (.shift Γ A B f)) = ((n : Nat) → El (.ext (.ext Γ A) B) (f n)) := by
   simp only [El_deep, El_shift]
 
-/-- info: 'NestedL.El_deep' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'NestedL.El_deep' depends on axioms: [propext, Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms El_deep
 

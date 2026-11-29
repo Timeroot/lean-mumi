@@ -854,6 +854,31 @@ open Lean Elab Tactic Meta in
       s.restore
   throwError "mumi_gen: no equation's left side in{indentExpr ty}"
 
+/-- `mumi_idx [r, …]` closes an equation, or `HEq`, between semantic values that are one value
+but for casts and the semantic rules `r, …` at constructors, as an index `_ir_Ctx_sem (Γ.ext A)`
+against the piece `(_ir_Ctx_ext_sem …)._ir_val` it is by its rule: each side rewritten by the
+rules where they apply, then argument by argument.  Nothing is unified past reducible
+definitions, as in lower mode Meta's unifier sees through a decode where the kernel does not. -/
+syntax (name := mumiIdx) "mumi_idx" (num)? " [" ident,* "]" : tactic
+macro_rules
+  | `(tactic| mumi_idx [$rs,*]) => `(tactic| mumi_idx 6 [$rs,*])
+  | `(tactic| mumi_idx $n:num [$rs,*]) => do
+    let ls : Array (TSyntax ``Lean.Parser.Tactic.simpLemma) ← rs.getElems.mapM fun r => `(Lean.Parser.Tactic.simpLemma| $r:ident)
+    let leaves ← `(tactic| first
+      | with_reducible rfl
+      | with_reducible exact HEq.rfl
+      | with_reducible exact cast_heq _ _
+      | with_reducible exact (cast_heq _ _).symm
+      | (simp only [$ls,*]; done))
+    -- argument by argument only so deep: past that, nothing the rules would close
+    if n.getNat == 0 then return leaves
+    let m := Lean.Syntax.mkNumLit (toString (n.getNat - 1))
+    `(tactic| first
+      | $leaves:tactic
+      | (refine Mumi.IR.pi_congr fun _ => ?_; mumi_idx $m [$rs,*])
+      | (funext _; mumi_idx $m [$rs,*])
+      | ((try simp only [$ls,*]); congr 1 <;> mumi_idx $m [$rs,*]))
+
 /-- `mumi_cast% [r, …] e`: `e` where it elaborates; else `e` at the expected type with the
 equations `r, …` rewritten in it, cast back; else `e` as it is, cast along both types rewritten
 alike.  At the universe a block is written at, a decoder is what its clause says only by its
