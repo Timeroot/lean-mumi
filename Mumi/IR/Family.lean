@@ -1139,7 +1139,9 @@ partial def instantiate (b : Block) (src : Array Source) (c : Ctor) (fargs : Arr
         split := split.push sa |>.push ga
       unless f.hiddenArg do semArgs := semArgs.push sa
       rawArgs := rawArgs.push ga
-      if b.lower && !b.members[k]!.indices.isEmpty then rawArgs := rawArgs.push ca
+      -- stated at the semantic expression of the index, which the raw constructor's decode is only by
+      -- the decode rules where the index is itself a raw constructor's
+      if b.lower && !b.members[k]!.indices.isEmpty then rawArgs := rawArgs.push (if ca.isEmpty then ca else castToDecode b ca)
     else
       pairs := pairs.push (f.name, a)
       let v ← semText b src a
