@@ -7223,7 +7223,8 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
     for ci in [:m.ctors.size] do
       let c := m.ctors[ci]!
       let copies := c.fields.filter fun f => (copyField f).isSome
-      if copies.isEmpty then continue
+      -- in lower mode one without a nested field is not by `rfl` either: by the copies' too
+      if copies.isEmpty && !(b.lower && fibre) then continue
       -- a held member's indices over the originals
       let result ← c.pubResult.mapM fun a => do dc (← text a)
       let major ← dc (ctorApp b k ci (fieldNames c))
@@ -7245,7 +7246,7 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
           steps := steps.push ("have _ir_E_" ++ f.name.toString ++ " := " ++ (← across ".toOrig_ofOrig" i' f))
         -- proofs at `toOrig (ofOrig l)` and at `l` are of propositions equal by the round trips
         let rts := "repeat (first " ++ String.join (copies.toList.map fun f => "| rw [_ir_E_" ++ f.name.toString ++ "] ") ++ ")"
-        let proofs := "(refine Mumi.heq_of_proofs ?_ _ _; " ++ rts ++ ")"
+        let proofs := if copies.isEmpty then "rfl" else "(refine Mumi.heq_of_proofs ?_ _ _; " ++ rts ++ ")"
         -- a hypothesis at a held member: the same at the point `toOrig (ofOrig l)` and at `l`
         let irrels := (scope.filter fun k' => !(heldAt k').isEmpty).map fun k' =>
           "exact " ++ app ("@" ++ (heldName k').get!.toString ++ "._fibre_irrel") (irrelArgs k')
@@ -7256,8 +7257,15 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
         let name := recOf k ++ "_" ++ (← dc c.name.toString)
         -- what is at `ofOrig` of a constructor is at the copy's, which a rewrite checks
         let localRed := "set_option allowUnsafeReducibility true in\nattribute [local reducible] " ++ " ".intercalate (order.toList.map fun i' => copyName i' ++ ".ofOrig") ++ " in\n"
-        emit (localRed ++ "theorem " ++ name ++ " " ++ eqBinders ++ " " ++ (← dc (← fieldsDecl c)) ++ " : " ++ lhs ++ " = " ++ rhs ++
-          " := by\n  " ++ String.intercalate "\n  " steps.toList)
+        let stmt := localRed ++ "theorem " ++ name ++ " " ++ eqBinders ++ " " ++ (← dc (← fieldsDecl c)) ++ " : " ++ lhs ++ " = " ++ rhs ++
+          " := by\n  " ++ String.intercalate "\n  " steps.toList
+        if copies.isEmpty then
+          -- where the kernel took it, it is there already
+          let msgs := (← get).messages
+          try emit stmt catch e =>
+            modify fun st => { st with messages := msgs }
+            trace[Mumi.ir] "no rule over the originals at {c.name}: {e.toMessageData}"
+        else emit stmt
         -- a held member's case split likewise, which the round trips' own prover does not reach
         if let some hn := heldName k then
           let mot := "{motive : " ++ (← motiveType b k) ++ "}"
@@ -7269,9 +7277,15 @@ def emitNestedPublic (dn : Denested) : CommandElabM Unit := do
           let csteps := #["simp only [" ++ hn.toString ++ ".casesOn.eq_1, " ++ free pubCtor ++ "]",
             "erw [" ++ free (elimName b m "casesOn" ++ "_" ++ c.name.toString) ++ "]", "try dsimp only"] ++
             steps.extract from_ steps.size
-          emit (localRed ++ "theorem " ++ hn.toString ++ ".casesOn_" ++ (← dc c.name.toString) ++ " " ++ ps ++ " " ++ (← dc mot) ++ " " ++
+          let cstmt := localRed ++ "theorem " ++ hn.toString ++ ".casesOn_" ++ (← dc c.name.toString) ++ " " ++ ps ++ " " ++ (← dc mot) ++ " " ++
             join (← cminors.mapM dc) ++ " " ++ (← dc (← fieldsDecl c)) ++ " : " ++ clhs ++ " = " ++ (← dc crhs) ++
-            " := by\n  " ++ String.intercalate "\n  " csteps.toList)
+            " := by\n  " ++ String.intercalate "\n  " csteps.toList
+          if copies.isEmpty then
+            let msgs := (← get).messages
+            try emit cstmt catch e =>
+              modify fun st => { st with messages := msgs }
+              trace[Mumi.ir] "no case split over the originals at {c.name}: {e.toMessageData}"
+          else emit cstmt
         continue
       let mut steps := #["simp only [" ++ recOf k ++ ".eq_1, " ++ free pubCtor ++ "]", -- at the root, the only place there is for it: `erw` tries every subterm, at length
         "first | refine (" ++ elimName b m "rec" ++ "_" ++ c.name.toString ++ " ..).trans ?_ | erw [" ++ elimName b m "rec" ++ "_" ++ c.name.toString ++ "]",
