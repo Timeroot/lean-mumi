@@ -3308,7 +3308,8 @@ private def emitLowerPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandE
             pairs := pairs.push (f.name, ← parseTerm (← lambda f.domain (par vt)))
             if f.hiddenArg then continue
           if let some (j, args) := dataTarget b f then
-            if foreign b k j then able := false
+            -- one universe up a foreign field's semantics is not its decode; in lower mode it is
+            if foreign b k j && !b.lower then able := false
             let args := if f.pubArgs.size ≥ args.size then f.pubArgs else args
             let args := args.map (subst · pairs)
             -- in lower mode an index's anonymous constructor is at its type only through the rules: cast as the field's type is

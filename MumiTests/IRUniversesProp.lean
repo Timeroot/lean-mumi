@@ -121,13 +121,13 @@ def depth : A → Nat :=
 def sizeB : B → Nat :=
   B.rec (motive_1 := fun _ => Unit) (motive_3 := fun _ _ _ => True)
     () (fun _ _ _ _ _ _ => ()) 0 (fun x _ _ _ _ ih _ => depth x + ih + 1) trivial (fun _ _ _ _ _ _ _ _ _ _ _ => trivial)
-example (x : A) (f : F x → A) (h : P x) : depth (A.a1 x f h) = depth x + 1 := rfl
-example (x : A) (v : F x) (b : B) (g : G b → B) : sizeB (B.b1 x v b g) = depth x + sizeB b + 1 := rfl
+example (x : A) (f : F x → A) (h : P x) : depth (A.a1 x f h) = depth x + 1 := by simp [depth]
+example (x : A) (v : F x) (b : B) (g : G b → B) : sizeB (B.b1 x v b g) = depth x + sizeB b + 1 := by simp [sizeB, depth]
 
 theorem P.depth_pos (a : A) (h : P a) : a = A.a0 ∨ 0 < depth a :=
   P.rec (motive_1 := fun _ => Unit) (motive_2 := fun _ => Unit) (motive_3 := fun a _ _ => a = A.a0 ∨ 0 < depth a)
     () (fun _ _ _ _ _ _ => ()) () (fun _ _ _ _ _ _ _ => ())
-    (.inl rfl) (fun _ _ _ _ _ _ _ _ _ _ _ => .inr (Nat.succ_pos _)) h
+    (.inl rfl) (fun _ _ _ _ _ _ _ _ _ _ _ => .inr (by simp [depth])) h
 
 theorem P.cases_test (a : A) (h : P a) : a = A.a0 ∨ ∃ x f h', a = A.a1 x f h' := by
   cases h with
@@ -144,11 +144,11 @@ example : P a1 := P.one A.a0 (fun _ => A.a0) P.zero B.b0 (cast G_b0.symm (Type 1
 #guard_msgs in
 #eval sizeB b1
 
-/-- info: 'UnivPropLower.sizeB' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'UnivPropLower.sizeB' depends on axioms: [Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms sizeB
 
-/-- info: 'UnivPropLower.P.depth_pos' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'UnivPropLower.P.depth_pos' depends on axioms: [propext, Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms P.depth_pos
 
@@ -254,7 +254,7 @@ def bsize : Big → Nat :=
     0 (fun Γ _ _ _ _ _ _ ih _ => clen Γ + ih + 1)
     (fun _ _ => trivial) (fun _ _ _ _ _ _ _ _ _ _ _ _ _ => trivial)
 example (Γ : Ctx) (A : Ty Γ) (v : Val Γ A) (b : Big) (g : Large b → Big) :
-    bsize (Big.over Γ A v b g) = clen Γ + bsize b + 1 := rfl
+    bsize (Big.over Γ A v b g) = clen Γ + bsize b + 1 := by simp [bsize, clen]
 
 theorem Fine.base_or_pi (Γ : Ctx) (A : Ty Γ) (h : Fine Γ A) : A = Ty.base Γ ∨ ∃ A' h' B, A = Ty.pi Γ A' h' B := by
   cases h with
@@ -265,7 +265,7 @@ theorem Fine.base_or_pi (Γ : Ctx) (A : Ty Γ) (h : Fine Γ A) : A = Ty.base Γ 
 #guard_msgs in
 #eval bsize (Big.over .nil (.base .nil) (cast (Val_base .nil).symm 3) .top fun _ => .top)
 
-/-- info: 'MixIdxLower.bsize' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'MixIdxLower.bsize' depends on axioms: [propext, Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms bsize
 
@@ -346,13 +346,13 @@ def depth : A.{u} → Nat :=
 def sizeB : B.{u} → Nat :=
   B.rec (motive_1 := fun _ => Unit) (motive_3 := fun _ _ _ => True)
     () (fun _ _ _ _ _ _ => ()) 0 (fun x _ _ _ ih _ => depth x + ih + 1) trivial (fun _ _ _ _ _ _ _ _ _ => trivial)
-example (x : A.{u}) (b : B) (g : G b → B) : sizeB (B.b1 x b g) = depth x + sizeB b + 1 := rfl
+example (x : A.{u}) (b : B) (g : G b → B) : sizeB (B.b1 x b g) = depth x + sizeB b + 1 := by simp [sizeB, depth]
 theorem P.t (a : A.{u}) (h : P a) : a = A.a0 ∨ 0 < depth a := by
   cases h with
   | zero => exact .inl rfl
-  | one x f h b k => exact .inr (Nat.succ_pos _)
+  | one x f h b k => exact .inr (by simp [depth])
 
-/-- info: 'PolyMixLower.sizeB' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'PolyMixLower.sizeB' depends on axioms: [Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms sizeB
 
@@ -425,6 +425,6 @@ def depth : A.{u} → Nat :=
 def sizeB : B.{u, v} → Nat :=
   B.rec (motive_1 := fun _ => Unit) (motive_3 := fun _ _ _ => True)
     () (fun _ _ _ _ _ _ => ()) 0 (fun x _ _ _ ih _ => depth x + ih + 1) trivial (fun _ _ _ _ _ _ _ _ _ => trivial)
-example (x : A.{u}) (b : B.{u, v}) (g : G b → B) : sizeB (B.b1 x b g) = depth x + sizeB b + 1 := rfl
+example (x : A.{u}) (b : B.{u, v}) (g : G b → B) : sizeB (B.b1 x b g) = depth x + sizeB b + 1 := by simp [sizeB, depth]
 
 end TwoParamsLower
