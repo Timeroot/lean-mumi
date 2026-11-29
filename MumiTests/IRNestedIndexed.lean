@@ -108,7 +108,7 @@ end
 
 def size : U → Nat :=
   U.rec (motive_2 := fun _ _ => Nat) 1 (fun _ _ ih => ih + 1) 0 (fun _ _ ih ihs => ih + ihs)
-example : size (.tuple 2 (.cons .nat (.cons .nat .nil))) = 3 := rfl
+example : size (.tuple 2 (.cons .nat (.cons .nat .nil))) = 3 := by simp [size, U.rec_tuple]
 
 /-- info: 3 -/
 #guard_msgs in

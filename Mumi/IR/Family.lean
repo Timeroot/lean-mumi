@@ -3333,7 +3333,7 @@ private def emitLowerPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandE
           -- elaborated with them (`mumi_cast%`) asking the unifier into the stage engine
           let simps := "simp only [" ++ String.intercalate ", " pubsems.toList ++ "]"
           let flat (t : String) : String := " ".intercalate ((t.splitOn "\n").map fun l => String.ofList (l.toList.dropWhile (· == ' ')))
-          let rhs := if hid then "(by refine @cast _ _ ?_ " ++ par (flat piece) ++ "; congr 1 <;> first | exact HEq.symm (cast_heq _ _) | exact cast_heq _ _ | (" ++ simps ++ "; done) | (" ++ simps ++ "; rfl))" else piece
+          let rhs := if hid then "(by refine @cast _ _ ?_ " ++ par (flat piece) ++ "; all_goals (congr 1 <;> first | exact HEq.symm (cast_heq _ _) | exact cast_heq _ _ | (" ++ simps ++ "; done) | (" ++ simps ++ "; rfl)))" else piece
           let lhs := app (pubSemName m) (pArgs b ++ result ++ #[ctorApp b k ci (fieldNames c)])
           -- stated so, a decoder's projection of it would be of a cast: the rule is the semantics
           -- built at the indices written, field by field, from the cast's (`_cast`)
@@ -3352,11 +3352,11 @@ private def emitLowerPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandE
                else if !indexed b k then "first | ir_kernel_rfl | exact " ++ par (withParams b (valLemma m c) raw)
                -- the transports and casts told apart by `HEq` only, the pieces compared argument by
                -- argument; Meta's unifier is kept off the stage engine, where it does not come back
-               else "first | ir_kernel_rfl | (apply eq_of_heq; " ++ (if hid then "refine HEq.trans ?_ (HEq.symm (cast_heq _ _)); " else "") ++ "refine HEq.trans (" ++ withParams b (trName m ++ "_heq") #["_", "_"] ++ ") ?_; rw [" ++ withParams b (rawLemma m c) (fieldNames c) ++ ", " ++ withParams b (aux m.name ("_" ++ c.name.toString ++ "_dec")) raw ++ "]; " ++ pieceScript b m ++ ")"))
+               else "first | ir_kernel_rfl | (apply eq_of_heq; " ++ (if hid then "refine HEq.trans ?_ (HEq.symm (cast_heq _ _)); " else "") ++ "refine HEq.trans (" ++ withParams b (trName m ++ "_heq") #["_", "_"] ++ ") ?_; rw [" ++ withParams b (rawLemma m c) (fieldNames c) ++ ", " ++ withParams b (aux m.name ("_" ++ c.name.toString ++ "_dec")) raw ++ "]; all_goals (" ++ pieceScript b m ++ "))"))
             if hid then
               let main := aux m.name ("_" ++ c.name.toString ++ "_pubsem")
               emitL ("theorem " ++ main ++ " " ++ ps ++ " " ++ (← fieldsDecl c) ++ " : @Eq _ " ++ par lhs ++ " " ++ built ++
-                "\n  := by refine Eq.trans " ++ par (withParams b castName (fieldNames c)) ++ " ?_; apply eq_of_heq; refine HEq.trans (cast_heq _ _) ?_; dsimp only [" ++ pieceName m c ++ "]; congr 1 <;> " ++ closers)
+                "\n  := by refine Eq.trans " ++ par (withParams b castName (fieldNames c)) ++ " ?_; apply eq_of_heq; refine HEq.trans (cast_heq _ _) ?_; (try dsimp only [" ++ pieceName m c ++ "]); all_goals (congr 1 <;> " ++ closers ++ ")")
               pubsems := pubsems.push main
             else pubsems := pubsems.push name
           catch e =>
