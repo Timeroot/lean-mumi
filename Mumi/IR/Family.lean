@@ -5771,6 +5771,31 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
                           #[subTy, Lean.mkSort lvl, sub, r, motive, eq]
                         let h ← mkEqSymm cg
                         out := Lean.mkApp4 (Lean.mkConst ``cast [lvl]) (motive.beta #[r]) goal h out
+              -- a proof's constructor at an index a copy's constructor: in lower mode its statement is
+              -- the original's only by the copy's rules, under which what the motive reads along is
+              -- cast too: the two compared argument by argument, and cast along that
+              if tgt < written.size && m.prop && b.lower then
+                let goal ← Core.betaReduce (← Lean.instantiateMVars concl)
+                let have_ ← Lean.instantiateMVars (← inferType out)
+                let copies := (order.filter (· ≥ written.size)).map fun i => copyName (i - written.size)
+                let underCopy := goal.find? fun t => match t.getAppFn with
+                  | .const n _ => copies.any (· ++ `toOrig == n)
+                  | _ => false
+                if have_ != goal && underCopy.isSome then
+                  let env ← Lean.getEnv
+                  let rules := copies.flatMap fun cp => (env.constants.map₂.toList.filterMap fun (n, _) =>
+                    if n.getPrefix == cp && n.isStr && n.getString!.startsWith "toOrig_" && n.getString! != "toOrig_ofOrig" then some n else none).toArray
+                  let rs := ", ".intercalate (rules.toList.map toString)
+                  let script := "congr 1 <;> first | rfl | exact HEq.rfl | exact (cast_heq _ _).symm | exact cast_heq _ _ | (simp only [" ++ rs ++ "]; done) | (apply heq_of_eq; simp only [" ++ rs ++ "]; done) | (refine Mumi.heq_of_proofs ?_ _ _; simp only [" ++ rs ++ "])"
+                  if let .ok stx := Lean.Parser.runParserCategory env `term ("by " ++ script) then
+                    let saved ← saveState
+                    try
+                      let mv ← Lean.Meta.mkFreshExprMVar (← mkEq have_ goal)
+                      discard <| Lean.Elab.Term.runTactic mv.mvarId! stx .term
+                      let h ← Lean.instantiateMVars mv
+                      unless h.hasExprMVar do
+                        out := Lean.mkApp4 (Lean.mkConst ``cast [← getLevel goal]) have_ goal h out
+                    catch _ => saved.restore
               mkLambdaFVars args out
             remaining := body.instantiate1 v
             acc := acc.push v
