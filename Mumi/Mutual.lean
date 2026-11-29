@@ -213,6 +213,19 @@ meta def addPublishedRules (members : Array Name) (mem : Name) (ctors : Array Na
               let f := mkAppN (mkConst recM us) (xs.extract 0 front)
               let (ms, _, rty) ← forallMetaTelescope (← inferType f)
               unless ← isDefEq rty b do throwError "`{recM}` is not at the hypothesis"
+              -- a proof argument the unifier passes over (irrelevant) is what the hypothesis has there
+              let rec assignAlong (x y : Expr) (fuel : Nat) : MetaM Unit := do
+                match fuel with
+                | 0 => pure ()
+                | fuel + 1 =>
+                  let x ← instantiateMVars x
+                  unless x.hasExprMVar do return
+                  if let .mvar m := x then
+                    unless ← m.isAssigned do m.assign y
+                    return
+                  if x.getAppFn == y.getAppFn && x.getAppNumArgs == y.getAppNumArgs && x.getAppNumArgs > 0 then
+                    for a in x.getAppArgs, a' in y.getAppArgs do assignAlong a a' fuel
+              assignAlong rty b.headBeta 16
               mkLambdaFVars dom (← instantiateMVars (mkAppN f ms))
           -- `c` at the parameters and the fields, and the indices its type gives
           let cinfo ← getConstInfo c
