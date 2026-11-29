@@ -66,15 +66,17 @@ def len : Ctx → Nat :=
 #eval len (Ctx.ext (Ctx.ext Ctx.nil (Ty.U Ctx.nil)) (Ty.U _))
 
 
-/-- A closed environment for every context, by the joint recursion. -/
+/-- A closed environment for every context, by the joint recursion.  A decoder is what its clause
+says only by its equation here, so the values are cast along them. -/
 def env : (Γ : Ctx) → Env Γ :=
   Ctx.rec (motive_1 := fun Γ => Env Γ) (motive_2 := fun Γ A => (ρ : Env Γ) → El Γ A ρ)
-    PUnit.unit
-    (fun _ _ ρ a => ⟨ρ, a ρ⟩)
-    (fun _ _ _ => (0 : Nat))
-    (fun _ _ _ _ _ ihB ρ => fun a => ihB ⟨ρ, a⟩)
+    (cast Env_nil.symm PUnit.unit)
+    (fun Γ A ρ a => cast (Env_ext Γ A).symm ⟨ρ, a ρ⟩)
+    (fun Γ _ ρ => cast (congrFun (El_U Γ) ρ).symm (0 : Nat))
+    (fun Γ A B _ _ ihB ρ => cast (congrFun (El_Pi Γ A B) ρ).symm fun a => ihB (cast (Env_ext Γ A).symm ⟨ρ, a⟩))
 
-example (Γ : Ctx) (A : Ty Γ) : (env (Ctx.ext Γ A)).1 = env Γ := rfl
+example (Γ : Ctx) (A : Ty Γ) : (cast (Env_ext Γ A) (env (Ctx.ext Γ A))).1 = env Γ := by
+  simp [env, Ctx.rec_ext]
 
 example (Γ : Ctx) : True := by cases Γ <;> trivial
 example (Γ : Ctx) (A : Ty Γ) : True := by cases A <;> trivial

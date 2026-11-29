@@ -3332,14 +3332,15 @@ private def emitLowerPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandE
           let saved ← get
           -- a conclusion the lower view hides is at the piece's own indices, equal to those written
           -- only by the rules in lower mode: the piece is cast there
-          let hid := b.lower && indexed b k && c.lowerOf.fields.any (·.value.isSome)
+          -- likewise a conclusion at a decoder's value, or at anything but the fields themselves
+          let hid := b.lower && indexed b k && (c.lowerOf.fields.any (·.value.isSome) || !c.pubResult.all (·.isIdent))
           let piece := par (withParams b (pieceName m c) sems) ++ "._ir_val"
           -- the cast's proof by its indices one at a time, the piece's computed: on one line, the
           -- tactic block's extent being by column; the ends of the cast given by refining, a term
           -- elaborated with them (`mumi_cast%`) asking the unifier into the stage engine
           let simps := "simp only [" ++ String.intercalate ", " pubsems.toList ++ "]"
           let flat (t : String) : String := " ".intercalate ((t.splitOn "\n").map fun l => String.ofList (l.toList.dropWhile (· == ' ')))
-          let rhs := if hid then "(by refine @cast _ _ ?_ " ++ par (flat piece) ++ "; all_goals (congr 1 <;> first | exact HEq.symm (cast_heq _ _) | exact cast_heq _ _ | (" ++ simps ++ "; done) | (" ++ simps ++ "; rfl)))" else piece
+          let rhs := if hid then "(by refine @cast _ _ ?_ " ++ par (flat piece) ++ "; all_goals (congr 1 <;> first | exact HEq.symm (cast_heq _ _) | exact cast_heq _ _ | (" ++ simps ++ "; done) | (" ++ simps ++ "; rfl) | rfl))" else piece
           let lhs := app (pubSemName m) (pArgs b ++ result ++ #[ctorApp b k ci (fieldNames c)])
           -- stated so, a decoder's projection of it would be of a cast: the rule is the semantics
           -- built at the indices written, field by field, from the cast's (`_cast`)
