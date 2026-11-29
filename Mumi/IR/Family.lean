@@ -2291,6 +2291,8 @@ private def emitEquation (b : Block) (name binders stmt : String) (nested := fal
   let declName := (← getCurrNamespace) ++ name.toName
   let levelNames := (← getScope).levelNames
   let saved ← get
+  -- a later `set saved` takes back what was traced before it: the script's failure is kept here
+  let mut scriptErr : MessageData := m!""
   try
     -- in lower mode no equation of a constructor is definitional: straight to its script
     if !script.isEmpty then throwError "not definitional in lower mode"
@@ -2318,9 +2320,11 @@ private def emitEquation (b : Block) (name binders stmt : String) (nested := fal
           let ty ← instantiateMVars ty
           if ty.hasSorry then throwError "the statement does not elaborate"
           let seq : TSyntax ``Lean.Parser.Tactic.tacticSeq ← `(Lean.Parser.Tactic.tacticSeq| $(⟨tac⟩):tactic)
-          let val ← Term.elabTermEnsuringType (← `(by $seq)) ty
-          Term.synthesizeSyntheticMVarsNoPostponing
-          let val ← instantiateMVars val
+          let val ← tryCatchRuntimeEx (do
+              let val ← Term.elabTermEnsuringType (← `(by $seq)) ty
+              Term.synthesizeSyntheticMVarsNoPostponing
+              instantiateMVars val)
+            fun ex => throwError "the script ran out: {ex.toMessageData}"
           if val.hasMVar || val.hasSorry then throwError "the script did not prove it"
           let lps ← match sortDeclLevelParams levelNames [] (collectLevelParams {} ty).params with
             | .ok lps => pure lps
@@ -2331,7 +2335,8 @@ private def emitEquation (b : Block) (name binders stmt : String) (nested := fal
         return
       catch e' =>
         set saved
-        trace[Mumi.ir] "not by its script either:\n{script}\n{e'.toMessageData}"
+        scriptErr := m!"not by its script either:\n{script}\n{e'.toMessageData}"
+        trace[Mumi.ir] "{scriptErr}"
     -- an equation the block proved of the same terms, which `via` applies at the binders:
     -- the kernel sees that it states this one
     unless via.isEmpty do
@@ -2378,9 +2383,10 @@ private def emitEquation (b : Block) (name binders stmt : String) (nested := fal
         return
       catch e' =>
         set saved
-        trace[Mumi.ir] "not definitional here, nor through the semantic rules, skipped:\n{name} : {text}\n{e.toMessageData}\n{e'.toMessageData}"
+        trace[Mumi.ir] "not definitional here, nor through the semantic rules, skipped:\n{name} : {text}\n{e.toMessageData}\n{scriptErr}\n{e'.toMessageData}"
         return
-    trace[Mumi.ir] "not definitional here, skipped:\n{name} : {text}\n{e.toMessageData}"
+    trace[Mumi.ir] "not definitional here, skipped:\n{name} : {text}\n{e.toMessageData}
+{scriptErr}"
 
 private def emitEquations (b : Block) : CommandElabM Unit := do
   let ps ← paramsDecl b
@@ -2392,8 +2398,13 @@ private def emitEquations (b : Block) : CommandElabM Unit := do
     for ci in [:b.members[d.target]!.ctors.size] do
       let c := b.members[d.target]!.ctors[ci]!
       let result ← c.pubResult.mapM resultText
+      -- in lower mode a clause at an earlier decoder's value (`0 : El Γ (.nat Γ)`) is that only
+      -- by the earlier decoder's rule: the whole of it cast as well as its pairs
+      let clauseText ← if b.lower then
+          pure (par ("mumi_cast% [" ++ decoderEqs ++ "] " ++ par (← text (← castAnonymous decoderEqs d.clauses[ci]!))))
+        else pure (par (← text d.clauses[ci]!))
       emitEquation b (d.name.toString ++ "_" ++ c.name.toString) (ps ++ " " ++ (← fieldsDecl c)) (withParams b ("@" ++ d.name.toString) (result ++ #[ctorApp b d.target ci (fieldNames c)]) ++ " = " ++
-        par (← text (← if b.lower then castAnonymous decoderEqs d.clauses[ci]! else pure d.clauses[ci]!))) (nested := true)
+        clauseText) (nested := true)
         (script := "simp only [" ++ d.name.toString ++ ", " ++ String.intercalate ", " (rules.toList.map toString) ++ "] <;> first | mumi_peel [" ++ String.intercalate ", " (rules.toList.map toString) ++ "] | (" ++
           heqScript b (rules.map toString) ++ ")")
   for i in dataMembers b do
@@ -2405,7 +2416,8 @@ private def emitEquations (b : Block) : CommandElabM Unit := do
       let mut ihs := #[]
       for f in c.fields do
         if let some (j, idx) := scopedTarget b scope f then
-          let idx ← (if f.pubArgs.size ≥ idx.size then f.pubArgs else idx).mapM text
+          -- an index at a decoder's value (`(c, y) : F (A.cons x c b y)`) cast, in lower mode
+          let idx ← (if f.pubArgs.size ≥ idx.size then f.pubArgs else idx).mapM fun a => do text (← castIfLower a)
           ihs := ihs.push (← lambda f.domain (app ("@" ++ elimName b b.members[j]! "rec") (args ++ idx ++ #[applyDomain f.name.toString f.domain])))
       let result ← c.pubResult.mapM resultText
       emitEquation b (elimName b b.members[i]! "rec" ++ "_" ++ c.name.toString) (common ++ " " ++ (← fieldsDecl c)) (app ("@" ++ elimName b b.members[i]! "rec") (args ++ result ++ #[ctorApp b i ci (fieldNames c)]) ++ " = " ++ app ("@" ++ minor b i ci) (fieldNames c ++ ihs))

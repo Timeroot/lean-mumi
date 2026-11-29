@@ -50,15 +50,16 @@ def size : A → Nat :=
     (fun _ _ ihx => ihx) (fun _ _ _ _ _ ihx ihb _ => ihx + ihb)
     (fun _ _ _ _ _ _ => ()) (fun _ _ _ _ _ _ _ _ => ())
 
-/-- info: 'TangleL.size' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'TangleL.size' depends on axioms: [propext, Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms size
 
 /-- A closed term through every carrier.  A closed term does not normalise
 here, so a field at a decoder of one is stated through the equations. -/
-def d0 : D A.nil PUnit.unit (B.leaf A.nil PUnit.unit) := cast (D_leaf A.nil PUnit.unit).symm PUnit.unit
-def a1 : A := A.cons A.nil PUnit.unit (B.leaf A.nil PUnit.unit) d0
-def c1 : F a1 := cast (F_cons A.nil PUnit.unit (B.leaf A.nil PUnit.unit) d0).symm (PUnit.unit, d0)
+def c0 : F A.nil := cast F_nil.symm PUnit.unit
+def d0 : D A.nil c0 (B.leaf A.nil c0) := cast (D_leaf A.nil c0).symm c0
+def a1 : A := A.cons A.nil c0 (B.leaf A.nil c0) d0
+def c1 : F a1 := cast (F_cons A.nil c0 (B.leaf A.nil c0) d0).symm (c0, d0)
 
 /-- info: 1 -/
 #guard_msgs in

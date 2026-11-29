@@ -286,29 +286,43 @@ private def elabCtor {α} (m : Member) (params : Array Expr) (c : Syntax) (k : A
   let (ty, n) ← match (← ctorTypes.get)[key]? with
     | some e => pure e
     | none =>
-      -- a member's own further parameters are its constructors' implicit fields
-      let e ← Term.elabBinders m.extra fun own => withInfos own (fun _ => .implicit) do
-        let params := params ++ own
-        -- a name a constructor's type leaves unbound is an implicit field of it, as in Lean's
-        Term.withAutoBoundImplicit <| Term.elabBinders c[4][0].getArgs fun fs => do
-          let ty ← if c[4][1].getNumArgs == 0 then pure (mkAppN (← mkConstWithLevelParams m.name) params)
-            else Term.elabType c[4][1][0][1]
-          -- a member's parameters left implicit are the declaration's, as Lean fixes them
-          for e in (← fs.mapM fun f => inferType f).push ty do
-            let e ← instantiateMVars e
-            for app in ← carrierApps m.block e do
-              -- and so are its universes
-              discard <| isDefEq app.getAppFn (← mkConstWithLevelParams app.getAppFn.constName!)
-              let args := app.getAppArgs
-              for j in [:min args.size params.size] do
-                if let .mvar g := args[j]! then
-                  unless ← g.isAssigned do discard <| isDefEq args[j]! params[j]!
-          Term.synthesizeSyntheticMVarsNoPostponing
-          let ty ← instantiateMVars ty
-          let fs ← Term.addAutoBoundImplicits fs none
-          forallTelescope ty fun more res => do
-            let fields := own ++ fs ++ more
-            return (← mkForallFVars fields res, fields.size)
+      -- at the universe written a field may read one decoder's value at another's type (`(c, y) :
+      -- F (A.cons x c b y)`), which holds by the decoder's rule, not as written: the
+      -- constructor as declared, cast
+      let declared : TermElabM (Expr × Nat) := do
+        let ctor := m.name ++ c[3].getId
+        let ci ← getConstInfo ctor
+        let ty ← instantiateForall (ci.type.instantiateLevelParams ci.levelParams
+          (← mkConstWithLevelParams m.name).constLevels!) params
+        return (ty, ty.getForallArity)
+      let s ← saveState
+      let e ← try Term.withoutErrToSorry (do
+        let e ← Term.elabBinders m.extra fun own => withInfos own (fun _ => .implicit) do
+          let params := params ++ own
+          -- a name a constructor's type leaves unbound is an implicit field of it, as in Lean's
+          Term.withAutoBoundImplicit <| Term.elabBinders c[4][0].getArgs fun fs => do
+            let ty ← if c[4][1].getNumArgs == 0 then pure (mkAppN (← mkConstWithLevelParams m.name) params)
+              else Term.elabType c[4][1][0][1]
+            -- a member's parameters left implicit are the declaration's, as Lean fixes them
+            for e in (← fs.mapM fun f => inferType f).push ty do
+              let e ← instantiateMVars e
+              for app in ← carrierApps m.block e do
+                -- and so are its universes
+                discard <| isDefEq app.getAppFn (← mkConstWithLevelParams app.getAppFn.constName!)
+                let args := app.getAppArgs
+                for j in [:min args.size params.size] do
+                  if let .mvar g := args[j]! then
+                    unless ← g.isAssigned do discard <| isDefEq args[j]! params[j]!
+            Term.synthesizeSyntheticMVarsNoPostponing
+            let ty ← instantiateMVars ty
+            let fs ← Term.addAutoBoundImplicits fs none
+            forallTelescope ty fun more res => do
+              let fields := own ++ fs ++ more
+              return (← mkForallFVars fields res, fields.size)
+        pure e)
+        catch ex =>
+          s.restore
+          if (← getEnv).contains (m.name ++ c[3].getId) then declared else throw ex
       ctorTypes.modify (·.insert key e)
       pure e
   forallBoundedTelescope ty n fun fields res => do
@@ -1356,11 +1370,17 @@ private def decoderRules (r : Run) (name : Name) (d : Syntax) : TermElabM Unit :
           -- its own, the kernel judging the equation (a numeral in lower mode)
           let saved ← saveState
           let r ← try
+              let before := (← Core.getMessageLog).reportedPlusUnreported.size
               let r ← Term.withoutErrToSorry <| Term.elabTermEnsuringType alt[3] (← inferType lhs)
               Term.synthesizeSyntheticMVarsNoPostponing
+              -- an argument's mismatch is logged, not thrown, as the application is elaborated
+              if ((← Core.getMessageLog).reportedPlusUnreported.toList.drop before).any (·.severity == .error) then
+                throwError "the clause does not elaborate at the decoder's type"
               pure r
             catch _ =>
+              let log := saved.meta.core.messages
               saved.restore
+              Core.setMessageLog log
               let before := (← Core.getMessageLog).reportedPlusUnreported.size
               let prop ← r.propositional.get
               let v ← if prop then Term.withoutErrToSorry (Term.elabTerm alt[3] none)
@@ -1368,7 +1388,9 @@ private def decoderRules (r : Run) (name : Name) (d : Syntax) : TermElabM Unit :
               Term.synthesizeSyntheticMVarsNoPostponing
               -- an elaboration left stuck is reported, not thrown
               if prop && ((← Core.getMessageLog).reportedPlusUnreported.toList.drop before).any (·.severity == .error) then
+                let log := saved.meta.core.messages
                 saved.restore
+                Core.setMessageLog log
                 throwError "the clause does not elaborate as written"
               pure v
           let vals ← named.toArray.mapM (instantiateMVars ·.2)
