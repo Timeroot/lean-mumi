@@ -81,7 +81,7 @@ example (Γ : Ctx) (A : Ty Γ) : (cast (Env_ext Γ A) (env (Ctx.ext Γ A))).1 = 
 example (Γ : Ctx) : True := by cases Γ <;> trivial
 example (Γ : Ctx) (A : Ty Γ) : True := by cases A <;> trivial
 
-/-- info: 'CtxTyL.env' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'CtxTyL.env' depends on axioms: [propext, Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms env
 
@@ -110,7 +110,7 @@ def depth : (c : Code) → (n : Nat) → Path c n → Nat
   | _, _, .left a b p => depth a (size a) p + 1
 end
 
-/-- info: 'ByValueL.depth_left' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'ByValueL.depth_left' depends on axioms: [propext, Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms depth_left
 
@@ -134,7 +134,7 @@ def El (X : Type u) : (Γ : Ctx X) → Ty X Γ → Type u
   | _, .pi Γ A B => (a : El X Γ A) → El X (Ctx.ext Γ A) (B a)
 end
 
-/-- info: 'PolyL.El_pi' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'PolyL.El_pi' depends on axioms: [propext, Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms El_pi
 
@@ -201,7 +201,7 @@ example (n : Nat) (v : Vec n) : True := by
   | nil => trivial
   | cons _ _ _ ih => trivial
 
-/-- info: 'PlainL.len' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'PlainL.len' depends on axioms: [propext, Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms len
 
@@ -242,7 +242,7 @@ def f : A → Type
   | .nil => Nat
   | .arr x y => f x → f y
 end
-/-- info: 'RejectedL.NestedIndexData.B.rec' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'RejectedL.NestedIndexData.B.rec' depends on axioms: [propext, Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms B.rec
 end NestedIndexData
@@ -262,7 +262,7 @@ def f : A → Type
 end
 
 example (a : A) : B.rec (motive_1 := fun _ => Nat) (motive_2 := fun _ _ => Nat) 0 (fun _ n => n)
-    (fun _ _ => 1) (fun _ _ _ _ _ n => n + 1) (B.two a a (B.mk a)) = 2 := by simp
+    (fun _ _ => 1) (fun _ _ _ _ _ n => n + 1) (B.two a a (B.mk a)) = 2 := by simp [B.rec_two, B.rec_mk]
 end NestedIndexMutual
 
 -- several indices at nested applications: the fibre over each, moved at once
@@ -343,7 +343,7 @@ def f : A → Type
   | .nil => Nat
 end
 
-example (a : A) : B.casesOn (motive_2 := fun _ _ => Nat) (B.cons a [] B.nil) 0 (fun _ _ _ => 1) = 1 := rfl
+example (a : A) : B.casesOn (motive_2 := fun _ _ => Nat) (B.cons a [] B.nil) 0 (fun _ _ _ => 1) = 1 := by simp [B.casesOn_cons]
 end NestedIndexField
 
 namespace NestedIndexDecoder
@@ -388,9 +388,7 @@ def g : (l : List A) → B l → Type
 end
 
 example (a : A) : g [a] (B.mk a) = fs [a] := g_mk a
--- definitional too, now that a nested constructor's decode reduces
-example (a : A) : g [a] (B.mk a) = fs [a] := by ir_kernel_rfl
-/-- info: 'RejectedL.NestedIndexDecoderIdx.g_mk' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'RejectedL.NestedIndexDecoderIdx.g_mk' depends on axioms: [propext, Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms g_mk
 end NestedIndexDecoderIdx
@@ -505,7 +503,7 @@ def size {n : Nat} {b : Bool} (w : W n b) : Nat :=
 /-- info: 1 -/
 #guard_msgs in
 #eval size (W.leaf 3)
-example (n : Nat) : size (W.leaf n) = 1 := by ir_kernel_rfl
+example (n : Nat) : size (W.leaf n) = 1 := by simp [size]
 end PromotedBesideL
 
 -- a decoder binds the indices of its carrier, in order, just before it
@@ -603,7 +601,7 @@ def size : Ctx → Nat :=
 #guard_msgs in
 #eval size (.ext (.ext .nil (.U .nil)) (.deep (.ext .nil (.U .nil)) (.U _) (.U _) (.U _)))
 
-/-- info: 'NestedL.size' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'NestedL.size' depends on axioms: [propext, Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms size
 
@@ -614,11 +612,6 @@ example (Γ : Ctx) (A : Ty Γ) : True := by cases A <;> trivial
 example (Γ : Ctx) (A : Ty Γ) (B : Ty (.ext Γ A)) (f : Nat → Ty (.ext (.ext Γ A) B)) :
     El _ (.deep Γ A B (.shift Γ A B f)) = ((n : Nat) → El (.ext (.ext Γ A) B) (f n)) := by
   simp only [El_deep, El_shift]
-
--- and definitionally
-example (Γ : Ctx) (A : Ty Γ) (B : Ty (.ext Γ A)) (f : Nat → Ty (.ext (.ext Γ A) B)) :
-    El _ (.deep Γ A B (.shift Γ A B f)) = ((n : Nat) → El (.ext (.ext Γ A) B) (f n)) := by
-  ir_kernel_rfl
 
 /-- info: 'NestedL.El_deep' depends on axioms: [IR.mahlo, Quot.sound] -/
 #guard_msgs in

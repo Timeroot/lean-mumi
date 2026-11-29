@@ -818,6 +818,42 @@ open Lean Elab Tactic Meta in
   else throwError "mumi_peel: not an equation{indentExpr ty}"
   replaceMainGoal []
 
+/-- `mumi_gen [r, …]` rewrites the goal by the first equation `r` whose left side occurs in it,
+every occurrence at once: where what is at it depends on it (a projection of a structure whose
+fields' types read its earlier fields), which `simp` and `rw` rewrite only where nothing does. -/
+syntax (name := mumiGen) "mumi_gen" " [" ident,* "]" : tactic
+
+open Lean Elab Tactic Meta in
+@[tactic mumiGen] meta def evalMumiGen : Tactic := fun stx => withMainContext do
+  let g ← getMainGoal
+  let ty ← instantiateMVars (← g.getType)
+  for id in stx[2].getSepArgs do
+    let some (n, _) := (← resolveGlobalName id.getId).head? | continue
+    unless (← getEnv).contains n do continue
+    let ri ← getConstInfo n
+    let prf := mkConst n (← ri.levelParams.mapM fun _ => mkFreshLevelMVar)
+    let (ms, _, rty) ← forallMetaTelescope (← inferType prf)
+    let some (_, l, _) := rty.eq? | continue
+    let .const head _ := l.getAppFn | continue
+    for t in appsOf head l.getAppNumArgs ty #[] do
+      let s ← saveState
+      let (ms, _, rty) ← forallMetaTelescope (← inferType prf)
+      let some (_, l, r) := rty.eq? | s.restore; continue
+      if ← withReducible (isDefEq l t) then
+        let eq ← instantiateMVars (mkAppN prf ms)
+        let r ← instantiateMVars r
+        if eq.hasMVar || r.hasMVar then s.restore; continue
+        let body ← kabstract ty t
+        unless body.hasLooseBVars do s.restore; continue
+        let motive ← withLocalDeclD `z (← inferType t) fun z => mkLambdaFVars #[z] (body.instantiate1 z)
+        unless ← isTypeCorrect motive do s.restore; continue
+        let ng ← mkFreshExprSyntheticOpaqueMVar (body.instantiate1 r).headBeta
+        g.assign (← mkEqMPR (← congrArgAt motive t r eq) ng)
+        replaceMainGoal [ng.mvarId!]
+        return
+      s.restore
+  throwError "mumi_gen: no equation's left side in{indentExpr ty}"
+
 /-- `mumi_cast% [r, …] e`: `e` where it elaborates; else `e` at the expected type with the
 equations `r, …` rewritten in it, cast back; else `e` as it is, cast along both types rewritten
 alike.  At the universe a block is written at, a decoder is what its clause says only by its

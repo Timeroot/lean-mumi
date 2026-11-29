@@ -2417,7 +2417,11 @@ private def emitEquations (b : Block) : CommandElabM Unit := do
         else pure (par (← text d.clauses[ci]!))
       emitEquation b (d.name.toString ++ "_" ++ c.name.toString) (ps ++ " " ++ (← fieldsDecl c)) (withParams b ("@" ++ d.name.toString) (result ++ #[ctorApp b d.target ci (fieldNames c)]) ++ " = " ++
         clauseText) (nested := true)
-        (script := "simp only [" ++ d.name.toString ++ ", " ++ String.intercalate ", " (rules.toList.map toString) ++ "] <;> first | ir_kernel_rfl | mumi_peel [" ++ String.intercalate ", " (rules.toList.map toString) ++ "] | (" ++
+        (script := "simp only [" ++ d.name.toString ++ ", " ++ String.intercalate ", " (rules.toList.map toString) ++ "] <;> first | ir_kernel_rfl | " ++
+          -- where a decoder's value is typed by another's (`h : … → g l b → Type`), the semantics at
+          -- the constructor rewritten everywhere at once, the decoders read as its projections
+          "(dsimp -proj only [" ++ String.intercalate ", " (b.decoders.toList.map (·.name.toString)) ++ "]; mumi_gen [" ++ String.intercalate ", " (rules.toList.map toString) ++ "]; repeat mumi_gen [" ++ String.intercalate ", " (rules.toList.map toString) ++ "]; first | ir_kernel_rfl | mumi_peel [" ++ String.intercalate ", " (rules.toList.map toString) ++ "]) | " ++
+          "mumi_peel [" ++ String.intercalate ", " (rules.toList.map toString) ++ "] | (" ++
           heqScript b (rules.map toString) ++ ")")
   for i in dataMembers b do
     let scope := scope b i
