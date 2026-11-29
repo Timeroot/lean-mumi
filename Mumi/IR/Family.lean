@@ -2255,8 +2255,14 @@ private def peelScript (_b : Block) : String := "mumi_peel"
 /-- `HEq` between a constructor's piece at its raw fields' semantics and at its public ones, at
 member `m`: the pieces argument by argument, each the same but for transports and casts. -/
 private def pieceScript (b : Block) (m : Member) : String :=
+  -- a field's semantics against a decode transported elsewhere: the transports and casts dropped by `HEq`
+  let trs := ((dataMembers b).filter (indexed b ·)).map fun i =>
+    "exact HEq.trans (" ++ withParams b (trName b.members[i]! ++ "_heq") #["_", "_"] ++ ") (HEq.symm (" ++ withParams b (trName b.members[i]! ++ "_heq") #["_", "_"] ++ "))"
+  let byTr := if trs.isEmpty then "" else
+    "(apply eq_of_heq; (try simp only [Mumi.IR.cast_heq_iff, Mumi.IR.heq_cast_iff]); first | " ++
+      String.intercalate " | " trs.toList ++ ") | "
   "refine Mumi.IR.dcongrArg (fun (_ir_d : " ++ atParams b (dName m) ++ ") => _ir_d._ir_val) ?_; (try congr 1) <;> " ++
-    "(first | with_reducible rfl | (apply eq_of_heq; " ++ peelScript b ++ ") | " ++ peelScript b ++ ")"
+    "(first | with_reducible rfl | " ++ byTr ++ "(apply eq_of_heq; " ++ peelScript b ++ ") | " ++ peelScript b ++ ")"
 
 /-- A lower recursor's equation at a constructor: unfolded to the stage engine's recursion,
 which takes its step by equation (`Mumi.IR.inductionW_roll`). -/
@@ -2405,7 +2411,7 @@ private def emitEquations (b : Block) : CommandElabM Unit := do
         else pure (par (← text d.clauses[ci]!))
       emitEquation b (d.name.toString ++ "_" ++ c.name.toString) (ps ++ " " ++ (← fieldsDecl c)) (withParams b ("@" ++ d.name.toString) (result ++ #[ctorApp b d.target ci (fieldNames c)]) ++ " = " ++
         clauseText) (nested := true)
-        (script := "simp only [" ++ d.name.toString ++ ", " ++ String.intercalate ", " (rules.toList.map toString) ++ "] <;> first | mumi_peel [" ++ String.intercalate ", " (rules.toList.map toString) ++ "] | (" ++
+        (script := "simp only [" ++ d.name.toString ++ ", " ++ String.intercalate ", " (rules.toList.map toString) ++ "] <;> first | ir_kernel_rfl | mumi_peel [" ++ String.intercalate ", " (rules.toList.map toString) ++ "] | (" ++
           heqScript b (rules.map toString) ++ ")")
   for i in dataMembers b do
     let scope := scope b i
@@ -3288,14 +3294,28 @@ private def emitLowerPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandE
       -- its semantics is its piece at its fields' semantics: definitional at
       -- variables, which is where the kernel checks it, and an instance of
       -- that is what a constructor nested in an index needs
-      if c.lowerOf.fields.all (·.value.isNone) then
+      -- in lower mode also where the lower view hides a nested application: its value stands
+      -- for it, and the piece takes a conclusion's semantics as that value's
+      if c.lowerOf.fields.all (·.value.isNone) || b.lower then
         let mut sems := #[]
         let mut able := true
+        let mut pairs : Array (Name × Syntax) := #[]
         for f in lowerFields b c do
+          if let some v := f.value then
+            let j := (f.target.map (·.1)).getD 0
+            if f.target.isNone then able := false
+            let vt ← qualifyText b (some j) (subst v pairs)
+            pairs := pairs.push (f.name, ← parseTerm (← lambda f.domain (par vt)))
+            if f.hiddenArg then continue
           if let some (j, args) := dataTarget b f then
             if foreign b k j then able := false
             let args := if f.pubArgs.size ≥ args.size then f.pubArgs else args
-            let sem := app (pubSemName b.members[j]!) (pArgs b ++ (← args.mapM text) ++ #[applyDomain f.name.toString f.domain])
+            let args := args.map (subst · pairs)
+            -- in lower mode an index's anonymous constructor is at its type only through the rules: cast as the field's type is
+            let argTexts ← if b.lower then args.mapM fun a => do text (← castIfLower a) else args.mapM text
+            let self ← if f.value.isSome then text (subst (← parseTerm (applyDomain f.name.toString f.domain)) pairs)
+              else pure (applyDomain f.name.toString f.domain)
+            let sem := app (pubSemName b.members[j]!) (pArgs b ++ argTexts ++ #[self])
             -- in lower mode at the index the piece wants only by the earlier rules: cast there
             let sem := if b.lower && indexed b j then par ("mumi_cast% [" ++ String.intercalate ", " pubsems.toList ++ "] " ++ par sem) else sem
             sems := sems.push (← lambda f.domain sem)
@@ -3303,16 +3323,41 @@ private def emitLowerPublic (b : Block) (order : Array (Sum Nat Nat)) : CommandE
         if able then
           let name := aux m.name ("_" ++ c.name.toString ++ "_pubsem")
           let saved ← get
+          -- a conclusion the lower view hides is at the piece's own indices, equal to those written
+          -- only by the rules in lower mode: the piece is cast there
+          let hid := b.lower && indexed b k && c.lowerOf.fields.any (·.value.isSome)
+          let piece := par (withParams b (pieceName m c) sems) ++ "._ir_val"
+          -- the cast's proof by its indices one at a time, the piece's computed: on one line, the
+          -- tactic block's extent being by column; the ends of the cast given by refining, a term
+          -- elaborated with them (`mumi_cast%`) asking the unifier into the stage engine
+          let simps := "simp only [" ++ String.intercalate ", " pubsems.toList ++ "]"
+          let flat (t : String) : String := " ".intercalate ((t.splitOn "\n").map fun l => String.ofList (l.toList.dropWhile (· == ' ')))
+          let rhs := if hid then "(by refine @cast _ _ ?_ " ++ par (flat piece) ++ "; congr 1 <;> first | exact HEq.symm (cast_heq _ _) | exact cast_heq _ _ | (" ++ simps ++ "; done) | (" ++ simps ++ "; rfl))" else piece
+          let lhs := app (pubSemName m) (pArgs b ++ result ++ #[ctorApp b k ci (fieldNames c)])
+          -- stated so, a decoder's projection of it would be of a cast: the rule is the semantics
+          -- built at the indices written, field by field, from the cast's (`_cast`)
+          let castName := name ++ "_cast"
+          let outs := ((Array.range b.decoders.size).filter (b.decoders[·]!.target == k)).map fun j =>
+            par ("mumi_cast% [" ++ String.intercalate ", " pubsems.toList ++ "] " ++ par (flat piece ++ "." ++ outField j))
+          let outs := if outs.isEmpty then #[par (flat piece ++ "._unit")] else outs
+          let underscores := (List.replicate ((pArgs b).size + m.indices.size) "_").toArray
+          let built := par ("@" ++ semName m ++ ".mk " ++ " ".intercalate (underscores ++ outs).toList)
+          let closers := "first | rfl | exact HEq.symm (cast_heq _ _) | exact cast_heq _ _ | (" ++ simps ++ "; done) | (" ++ simps ++ "; rfl) | mumi_peel [" ++ String.intercalate ", " pubsems.toList ++ "]"
+          let name := if hid then castName else name
           try
             emitL ("theorem " ++ name ++ " " ++ ps ++ " " ++ (← fieldsDecl c) ++ " : " ++
-              app (pubSemName m) (pArgs b ++ result ++ #[ctorApp b k ci (fieldNames c)]) ++ " = " ++
-              par (withParams b (pieceName m c) sems) ++ "._ir_val := by " ++
+              (if hid then "@Eq _ " ++ par lhs ++ " " ++ rhs else lhs ++ " = " ++ rhs) ++ "\n  := by " ++
               (if !b.lower then "ir_kernel_rfl"
                else if !indexed b k then "first | ir_kernel_rfl | exact " ++ par (withParams b (valLemma m c) raw)
                -- the transports and casts told apart by `HEq` only, the pieces compared argument by
                -- argument; Meta's unifier is kept off the stage engine, where it does not come back
-               else "first | ir_kernel_rfl | (apply eq_of_heq; refine HEq.trans (" ++ withParams b (trName m ++ "_heq") #["_", "_"] ++ ") ?_; rw [" ++ withParams b (rawLemma m c) (fieldNames c) ++ ", " ++ withParams b (aux m.name ("_" ++ c.name.toString ++ "_dec")) raw ++ "]; " ++ pieceScript b m ++ ")"))
-            pubsems := pubsems.push name
+               else "first | ir_kernel_rfl | (apply eq_of_heq; " ++ (if hid then "refine HEq.trans ?_ (HEq.symm (cast_heq _ _)); " else "") ++ "refine HEq.trans (" ++ withParams b (trName m ++ "_heq") #["_", "_"] ++ ") ?_; rw [" ++ withParams b (rawLemma m c) (fieldNames c) ++ ", " ++ withParams b (aux m.name ("_" ++ c.name.toString ++ "_dec")) raw ++ "]; " ++ pieceScript b m ++ ")"))
+            if hid then
+              let main := aux m.name ("_" ++ c.name.toString ++ "_pubsem")
+              emitL ("theorem " ++ main ++ " " ++ ps ++ " " ++ (← fieldsDecl c) ++ " : @Eq _ " ++ par lhs ++ " " ++ built ++
+                "\n  := by refine Eq.trans " ++ par (withParams b castName (fieldNames c)) ++ " ?_; apply eq_of_heq; refine HEq.trans (cast_heq _ _) ?_; dsimp only [" ++ pieceName m c ++ "]; congr 1 <;> " ++ closers)
+              pubsems := pubsems.push main
+            else pubsems := pubsems.push name
           catch e =>
             set saved
             trace[Mumi.ir] "no semantic rule for {m.name}.{c.name}:

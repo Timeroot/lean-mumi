@@ -146,7 +146,7 @@ private def internal (n : Name) : Bool :=
     s.startsWith "_ir_" || s.startsWith "_nested" || s.startsWith "nested_"
 
 /-- Internal names shown in `e`, as a reader sees it: of binders, of constants,
-of projected structures -- but not in an implicit argument, which display
+of projected structures -- but not in an implicit argument or a proof, which display
 hides, and which may hold the encoding a decoder unfolds to where an index
 term was elaborated against it. -/
 private partial def leaks (e : Expr) : MetaM (Array Name) := do
@@ -167,7 +167,8 @@ private partial def leaks (e : Expr) : MetaM (Array Name) := do
       let shown : Bool := match info.bind (·.paramInfo[i]?) with
         | some p => p.binderInfo.isExplicit
         | none => true
-      if shown then out := out ++ (← leaks args[i]!)
+      -- a proof is not displayed (`cast ⋯ x`): an equation of the encoding may prove a cast
+      if shown && !(← try Meta.isProof args[i]! catch _ => pure false) then out := out ++ (← leaks args[i]!)
     return out
   | .const c _ => return if internal c then #[c] else #[]
   | .proj s _ x => return (if internal s then #[s] else #[]) ++ (← leaks x)

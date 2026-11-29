@@ -62,10 +62,13 @@ def height : (x : A) → (c : F x) → (b : B x c) → (e : E x c b) → (n : Na
   fun _ _ _ _ _ w =>
     W.recD (motive := fun _ _ _ _ _ _ => Nat) w (fun _ _ _ _ => 0) (fun _ _ _ _ _ _ _ ih => ih + 1)
 
-def d0 : D A.nil PUnit.unit (B.leaf A.nil PUnit.unit) := cast (D_leaf A.nil PUnit.unit).symm PUnit.unit
-def e0 : E A.nil PUnit.unit (B.leaf A.nil PUnit.unit) := E.mk A.nil PUnit.unit (B.leaf A.nil PUnit.unit) d0
-def h0 : H A.nil PUnit.unit (B.leaf A.nil PUnit.unit) e0 := cast (H_mk A.nil PUnit.unit (B.leaf A.nil PUnit.unit) d0).symm PUnit.unit
-def w2 : W A.nil PUnit.unit (B.leaf A.nil PUnit.unit) e0 (G _ _ _ e0 + 1 + 1) :=
+/-- A closed term does not normalise here, so a field at a decoder of one is stated through the
+equations. -/
+def c0 : F A.nil := cast F_nil.symm PUnit.unit
+def d0 : D A.nil c0 (B.leaf A.nil c0) := cast (D_leaf A.nil c0).symm c0
+def e0 : E A.nil c0 (B.leaf A.nil c0) := E.mk A.nil c0 (B.leaf A.nil c0) d0
+def h0 : H A.nil c0 (B.leaf A.nil c0) e0 := cast (H_mk A.nil c0 (B.leaf A.nil c0) d0).symm PUnit.unit
+def w2 : W A.nil c0 (B.leaf A.nil c0) e0 (G _ _ _ e0 + 1 + 1) :=
   W.step _ _ _ _ _ (W.step _ _ _ _ _ (W.top _ _ _ e0) h0) h0
 
 /-- info: 2 -/
@@ -79,7 +82,7 @@ def w2 : W A.nil PUnit.unit (B.leaf A.nil PUnit.unit) e0 (G _ _ _ e0 + 1 + 1) :=
 -- a closed `E.up` sits at a nested index, where the kernel cannot see the
 -- closed `F (A.cons …)` its index needs, so it is not run here; see the file
 -- one universe up
-/-- info: 'Tangle2L.height' depends on axioms: [IR.mahlo, Quot.sound] -/
+/-- info: 'Tangle2L.height' depends on axioms: [propext, Classical.choice, IR.mahlo, Quot.sound] -/
 #guard_msgs in
 #print axioms height
 
