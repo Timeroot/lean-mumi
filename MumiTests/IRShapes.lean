@@ -53,7 +53,7 @@ mutual
   def add : Value → Nat → Nat
     | .leaf k => fun x => k + x
 end
-example (n : Nat) : get (Value.leaf n) = n := by cases n <;> simp [get]
+example (n : Nat) : get (Value.leaf n) = n := by cases n <;> rfl
 end Names
 
 end IRShapesUpper

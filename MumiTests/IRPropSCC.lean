@@ -41,23 +41,23 @@ example : Good .base := Good.base
 of its own, at `Good`'s motive, which takes the value at its index. -/
 def depth : U → Nat :=
   U.rec (motive_2 := fun _ _ _ => True) 0 (fun _ _ _ ih _ _ => ih + 1) trivial (fun _ _ _ _ _ _ _ _ _ => trivial)
-example (a : U) (b : El a → U) (h : Good a) : depth (U.pi a b h) = depth a + 1 := by simp [depth]
+example (a : U) (b : El a → U) (h : Good a) : depth (U.pi a b h) = depth a + 1 := rfl
 
 /-- The predicate's recursion, which is the block's: `induction` does not take a
 member of a mutual block, so it is written out. -/
 theorem Good.inh (u : U) (g : Good u) : Inh u :=
   Good.rec (motive_1 := fun _ => Unit) (motive_2 := fun u _ _ => Inh u)
-    ⟨⟩ (fun _ _ _ _ _ _ => ⟨⟩) (by simp) (fun _ _ _ _ _ _ _ _ ihb => by simp only [Inh_pi]; exact fun x => ihb x) g
+    ⟨⟩ (fun _ _ _ _ _ _ => ⟨⟩) trivial (fun _ _ _ _ _ _ _ _ ihb => fun x => ihb x) g
 
 theorem Good.depth_pos (u : U) (g : Good u) : u = .base ∨ 0 < depth u := by
   cases g with
   | base => exact .inl rfl
-  | pi a b h ha hb => exact .inr (by simp [depth])
+  | pi a b h ha hb => exact .inr (Nat.succ_pos _)
 
 def u1 : U := U.pi U.base (fun _ => U.base) Good.base
 example : depth u1 = 1 := rfl
 -- the proof `U.pi` was built with is no field of the data, so it has to be named
-example : Good u1 := .pi _ _ Good.base (by simp) (fun _ => .base)
+example : Good u1 := .pi _ _ Good.base trivial (fun _ => .base)
 
 /-- info: 1 -/
 #guard_msgs in

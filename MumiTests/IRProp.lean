@@ -43,14 +43,14 @@ wanted, so the data motive is `Unit`. -/
 theorem Good.inh (u : U) (g : Good u) : Inh u :=
   Good.rec (motive_1 := fun _ => Unit) (motive_2 := fun u _ _ => Inh u) (motive_3 := fun u _ _ => Inh u)
     () (fun _ _ _ _ _ => ())
-    (by simp) (fun _ _ _ _ _ _ _ _ ihb => by simp only [Inh_pi]; exact fun x => ihb x)
-    (by simp) (fun _ _ _ _ _ _ _ _ ihb => by simp only [Inh_pi]; exact fun x => ihb x) g
+    trivial (fun _ _ _ _ _ _ _ _ ihb => fun x => ihb x)
+    trivial (fun _ _ _ _ _ _ _ _ ihb => fun x => ihb x) g
 
 theorem Fine.inh (u : U) (f : Fine u) : Inh u :=
   Fine.rec (motive_1 := fun _ => Unit) (motive_2 := fun u _ _ => Inh u) (motive_3 := fun u _ _ => Inh u)
     () (fun _ _ _ _ _ => ())
-    (by simp) (fun _ _ _ _ _ _ _ _ ihb => by simp only [Inh_pi]; exact fun x => ihb x)
-    (by simp) (fun _ _ _ _ _ _ _ _ ihb => by simp only [Inh_pi]; exact fun x => ihb x) f
+    trivial (fun _ _ _ _ _ _ _ _ ihb => fun x => ihb x)
+    trivial (fun _ _ _ _ _ _ _ _ ihb => fun x => ihb x) f
 
 example : Good (U.pi U.base (fun _ => U.base) trivial) :=
   .pi _ _ _ .base (fun _ => Fine.base)
