@@ -2377,6 +2377,18 @@ private def splitEqns (declName : Name) (info : DefinitionVal) : MetaM (Option (
   let stated? ← forallTelescope target fun xs eq => do
     let some (_, lhs, body) := eq.eq? | return none
     let body := outOfLets body
+    -- the unfolding may state the split as the `match` (`match x, x.view with …`): its matcher,
+    -- unfolded, is the split it was compiled to
+    let byMatcher := match body.getAppFn with
+      | .const n _ => (Match.Extension.getMatcherInfo? env n).isSome
+      | _ => false
+    let body ← match body.getAppFn with
+      | .const n us =>
+        if byMatcher then
+          -- its motive, applied, beta-reduced: what a branch is at is the type as written
+          Core.betaReduce (outOfLets (((← getConstInfo n).instantiateValueLevelParams! us).beta body.getAppArgs))
+        else pure body
+      | _ => pure body
     let .const casesOn ls := body.getAppFn | return none
     let .str ind "casesOn" := casesOn | return none
     unless isCasesOnRecursor (← getEnv) casesOn do
@@ -2396,6 +2408,18 @@ private def splitEqns (declName : Name) (info : DefinitionVal) : MetaM (Option (
       if (← inferType o).containsFVar major.fvarId! then return none
     let majorTy ← inferType major
     let args := majorTy.getAppArgs
+    -- through a matcher only where Lean's own equations do not split: at a member without
+    -- indices with an equation between its values among a constructor's fields, which Lean's
+    -- `simp` at the fields substitutes the one side for the other
+    if byMatcher then
+      if args.size > ii.numParams then return none
+      let some mem := mem? | return none
+      let some (.inductInfo vi) := env.find? (viewName mem) | return none
+      let eqField ← vi.ctors.anyM fun vc => do
+        forallTelescope (← getConstInfo vc).type fun fs _ => fs.anyM fun f => do
+          let fty ← inferType f
+          return fty.isAppOfArity ``Eq 3 && (fty.getArg! 0).getAppFn.isConstOf mem
+      unless eqField do return none
     unless majorTy.getAppFn.isConstOf (mem?.getD ind) do return none
     let lvls := if mem?.isSome then majorTy.getAppFn.constLevels!
       else ls.drop (ls.length - ii.levelParams.length)

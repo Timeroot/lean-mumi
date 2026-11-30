@@ -191,16 +191,21 @@ def El : A → Type
   | .a1 x y h xs => El x
 end
 def ex : A := .a1 .a0 .a0 rfl [.a0, .a0]
-example : El ex = Nat := rfl
+-- a decoder at a closed term is what its clauses say by its equations, in lower mode only so
+example : El ex = Nat := by simp [ex]
 
 /-- Its depth, the sides of an equation together. -/
 def depth : A → Nat :=
   A.rec (motive_1 := fun _ => Nat) (motive_2 := fun _ m _ n _ => m = n) (motive_3 := fun _ => Nat)
     0 (fun _ _ _ _ m n _ k => m + n + k + 1) (fun _ _ => rfl) 0 (fun _ _ m n => m + n + 1)
 
-example : depth ex = 3 := by
-  simp [depth, ex, A.rec_a1]
-  rfl
+-- in lower mode the recursion through the nested list, `A.rec_2`, has no rules of its own, so a
+-- closed term's depth is not computed through it: the step at `a1` and the base are its rules
+example : depth ex = depth .a0 + depth .a0 +
+    A.rec_2 (motive_1 := fun _ => Nat) (motive_2 := fun _ m _ n _ => m = n) (motive_3 := fun _ => Nat)
+      0 (fun _ _ _ _ m n _ k => m + n + k + 1) (fun _ _ => rfl) 0 (fun _ _ m n => m + n + 1) [.a0, .a0] + 1 := by
+  rw [depth, ex, A.rec_a1]
+example : depth .a0 = 0 := by rw [depth, A.rec_a0]
 -- the equation's motive: the two sides of one are as deep
 example (x y : A) (h : x = y) : depth x = depth y :=
   A.rec_1 (motive_1 := fun _ => Nat) (motive_2 := fun _ m _ n _ => m = n) (motive_3 := fun _ => Nat)

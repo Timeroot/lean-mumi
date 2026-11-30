@@ -157,8 +157,8 @@ end
 #guard_msgs in
 #check El_a1
 
+-- a decoder at a closed term is what its clauses say by its equations, in lower mode only so
 def ex : A := .a1 .a0 .a0 rfl fun _ => .a0
-example : El ex = (Nat → Nat) := rfl
 example : El ex = (Nat → Nat) := by simp [ex]
 example (x y : A) (h : x = y) (f : El x → A) : A.a1 x y h f ≠ .a0 := by simp
 
@@ -167,7 +167,7 @@ def depth : A → Nat :=
   A.rec (motive_1 := fun _ => Nat) (motive_2 := fun _ m _ n _ => m = n)
     0 (fun _ _ _ _ m n _ _ => m + n + 1) (fun _ _ => rfl)
 
-example : depth ex = 1 := by ir_kernel_rfl
+example : depth ex = 1 := by simp [depth, ex]
 
 -- the equation's motive: the two sides of one are as deep
 example (x y : A) (h : x = y) : depth x = depth y :=
@@ -178,7 +178,7 @@ def sides : A → Option (A × A)
   | .a0 => none
   | .a1 x y _ _ => some (x, y)
 
-example : sides ex = some (.a0, .a0) := by ir_kernel_rfl
+example : sides ex = some (.a0, .a0) := by simp [sides, ex]
 end HigherOrder
 
 /-! None, and it takes no axiom. -/

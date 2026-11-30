@@ -5909,10 +5909,12 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
       let proving (goal : Lean.Expr) (s : Lean.TSyntax ``Lean.Parser.Tactic.tacticSeq) : Lean.Elab.TermElabM Lean.Expr := do
         try Lean.Elab.MultiuniverseInductive.proveBy goal s
         catch e => throwError "{e.toMessageData}{indentExpr goal}"
+      -- `Mumi.heq_of_proofs` by its name where the script runs: it is not declared here
+      let heqOfProofs := Lean.mkIdent `Mumi.heq_of_proofs
       let script : Lean.TSyntax ``Lean.Parser.Tactic.tacticSeq ←
         `(Lean.Parser.Tactic.tacticSeq| congr 1 <;> first
             | rfl | assumption | exact HEq.rfl
-            | exact Mumi.heq_of_proofs (by congr) _ _)
+            | exact $heqOfProofs (by congr) _ _)
       -- the rule of the recursion over a copy at the constructor `e` steps to, and that
       -- constructor's value, beta reduced: `copy._nested_joint_c`, which `Mumi.Displayed` states
       -- where the recursion steps only by equation
@@ -6163,7 +6165,33 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
                   rawFields := rawFields.push f
               let fieldTys := fieldTysAcc
               let mpub := mins[start + ci]!
-              let rhs := Lean.mkAppN mpub (fs ++ hyps2)
+              -- a hypothesis that is a proof is any proof of what the minor premise takes there: in
+              -- lower mode the recursion at a constructor of an index (`rec … A.a0`) is that
+              -- constructor's minor premise by its rule only, which is declared before
+              let mut rules : Array Name := #[]
+              for t' in [:written.size] do
+                let rm' := b.members[rawOf t']!
+                for c' in rm'.ctors do
+                  let r := ns ++ written[t']!.name ++ named s!"rec_{(publicCtor rm' c').getString!}"
+                  if (← Lean.getEnv).contains r then rules := rules.push r
+              let mut rhs := mpub
+              let mut rty ← inferType mpub
+              for a in fs ++ hyps2 do
+                let .forallE _ d body _ ← whnfCore rty | throwError "a minor premise too few"
+                let mut a := a
+                if b.lower && (← isProp d) && (← Lean.instantiateMVars (← inferType a)) != (← Lean.instantiateMVars d) then
+                  let goal ← mkFreshExprSyntheticOpaqueMVar (← mkEq (← inferType a) d)
+                  let thms ← rules.foldlM (fun (s : Lean.Meta.SimpTheorems) n => s.addConst n) {}
+                  let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+                  let (rest, _) ← simpTarget goal.mvarId! ctx
+                  let closed ← match rest with
+                    | none => pure true
+                    | some g => do
+                      -- what is left is one statement at two proofs
+                      try withDefault g.refl; pure true catch _ => pure false
+                  if closed then a ← mkEqMP (← Lean.instantiateMVars goal) a
+                rhs := Lean.mkApp rhs a
+                rty := body.instantiate1 a
               -- the value at the raw constructor is the raw minor premise, whose casts come off
               let rawMinor := rawMins[start + ci]!
               let reduced := (rawMinor.beta (rawFields ++ hyps1))
@@ -6196,14 +6224,10 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
               let layers := strip ((jr.map (·.2)).getD reduced) fs.size #[]
               let innermost := (layers.back?.map (·.appArg!)).getD (Lean.mkAppN mpub (vals1 ++ hyps1))
               let inner ← mkHEq innermost rhs
-              -- with proofs over a copy among the arguments, no congruence goes through them: the
-              -- minor premise at any arguments equal to these, each equation substituted away
-              let innerPf ← if dn.heldProps.isEmpty then
-                  let pf ← withLocalDeclsD decls fun hs => do
-                    let p ← proving inner script
-                    mkLambdaFVars hs p
-                  pure (Lean.mkAppN pf haveVals)
-                else do
+              -- the minor premise at any arguments equal to the left side's, each equation substituted
+              -- away: where congruence does not go through them, a proof over a copy among them, or a
+              -- recursion at a constructor of an index the minor premise has as its own minor premise
+              let byPlan : Lean.Elab.TermElabM Lean.Expr := do
                   let lArgs := innermost.getAppArgs
                   let rArgs := rhs.getAppArgs
                   let mut eqs : Array Lean.Expr := #[]
@@ -6274,6 +6298,14 @@ private def publishNestedJoint (b : Block) (dn : Denested) (ns : Name) : Command
                     | (none, true) => applied := Lean.mkApp applied lArgs[i]!
                     | (some w, _) => applied := Lean.mkApp2 applied lArgs[i]! w
                   pure applied
+              let innerPf ← if dn.heldProps.isEmpty then
+                  try
+                    let pf ← withLocalDeclsD decls fun hs => do
+                      let p ← proving inner script
+                      mkLambdaFVars hs p
+                    pure (Lean.mkAppN pf haveVals)
+                  catch e => try byPlan catch _ => throw e
+                else byPlan
               let mut proof := innerPf
               for layer in layers.reverse do
                 let args := layer.getAppArgs

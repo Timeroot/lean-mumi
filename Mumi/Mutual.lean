@@ -212,7 +212,11 @@ meta def addPublishedRules (members : Array Name) (mem : Name) (ctors : Array Na
               -- the recursor past what is shared, at what the hypothesis' type says
               let f := mkAppN (mkConst recM us) (xs.extract 0 front)
               let (ms, _, rty) ← forallMetaTelescope (← inferType f)
-              unless ← isDefEq rty b do throwError "`{recM}` is not at the hypothesis"
+              let atHyp ← isDefEq rty b
+              -- in lower mode a recursion at a constructor (`A.rec … A.a0`) is its minor premise only
+              -- by that constructor's rule: a proposition's hypothesis is had through the rules
+              let byRules := !atHyp && (← isProp b)
+              unless atHyp || byRules do throwError "`{recM}` is not at the hypothesis"
               -- a proof argument the unifier passes over (irrelevant) is what the hypothesis has there
               let rec assignAlong (x y : Expr) (fuel : Nat) : MetaM Unit := do
                 match fuel with
@@ -226,7 +230,24 @@ meta def addPublishedRules (members : Array Name) (mem : Name) (ctors : Array Na
                   if x.getAppFn == y.getAppFn && x.getAppNumArgs == y.getAppNumArgs && x.getAppNumArgs > 0 then
                     for a in x.getAppArgs, a' in y.getAppArgs do assignAlong a a' fuel
               assignAlong rty b.headBeta 16
-              mkLambdaFVars dom (← instantiateMVars (mkAppN f ms))
+              let v ← instantiateMVars (mkAppN f ms)
+              if byRules then
+                if v.hasExprMVar then throwError "`{recM}` is not at the hypothesis"
+                let rty ← instantiateMVars rty
+                let goal ← mkFreshExprSyntheticOpaqueMVar (← mkEq rty b)
+                let mut thms : SimpTheorems := {}
+                for c' in ctors do
+                  let r := elim.appendAfter ("_" ++ c'.getString!)
+                  if (← getEnv).contains r then thms ← thms.addConst r
+                let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+                let (rest, _) ← simpTarget goal.mvarId! ctx
+                -- what is left is one statement at two proofs, the same to the kernel
+                if let some g := rest then
+                  try withDefault g.refl catch _ => pure ()
+                if let some g := rest then
+                  if !(← g.isAssigned) then throwError "`{recM}` is not at the hypothesis, nor by the rules:{indentExpr (← g.getType)}"
+                return ← mkLambdaFVars dom (← mkEqMP (← instantiateMVars goal) v)
+              mkLambdaFVars dom v
           -- `c` at the parameters and the fields, and the indices its type gives
           let cinfo ← getConstInfo c
           let np := cinfo.type.getForallArity - fields.size

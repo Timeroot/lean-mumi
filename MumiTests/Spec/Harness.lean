@@ -607,6 +607,16 @@ private partial def bindHyps {α} (fields : Array Expr) (hypAt : Hyps → Expr �
         bindHyps fields hypAt k (i + 1) (hyps.push (f, ih)) gaps
   else k hyps gaps
 
+/-- A proof of `d` from `a`, a proof of what is `d` by the rules `rules`. -/
+private def fitProof (a d : Expr) (rules : Array Name) : MetaM Expr := do
+  let goal ← mkFreshExprSyntheticOpaqueMVar (← mkEq (← inferType a) d)
+  let thms ← rules.foldlM (fun (s : SimpTheorems) n => s.addConst n) {}
+  let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+  let (rest, _) ← simpTarget goal.mvarId! ctx
+  -- what is left is one statement at two proofs
+  if let some g := rest then withDefault g.refl
+  mkEqMP (← instantiateMVars goal) a
+
 /-- The block's recursion: its recursors, `recOn`s and `casesOn`s, and their rules. -/
 private def recursion (r : Run) (b : Block) (targets : Array Target) (large : Bool) : TermElabM Unit := do
   let { members, tys, params, uniform } := b
@@ -885,7 +895,21 @@ private def recursion (r : Run) (b : Block) (targets : Array Target) (large : Bo
           let some ih := ih? | continue
           let some ih := ih | return
           ihs := ihs.push ih
-        let rhs ← mkAppOptM' minor ((promoted ++ fields ++ ihs).map some)
+        -- a hypothesis that is a proof is any proof of what the minor premise takes there: in lower
+        -- mode the recursion at a constructor of an index (`A.rec … A.a0`) is that constructor's
+        -- minor premise by its rule only, and the proof is had through the rules
+        let mut rules := #[]
+        for t' in [:targets.size] do
+          for (c', _, _) in ← ctorsOf t' do
+            let q := ruleName (recOf t') c'
+            if (← getEnv).contains q then rules := rules.push q
+        let mut rhs := minor
+        let mut rty ← inferType minor
+        for a in promoted ++ fields ++ ihs do
+          let .forallE _ d body _ ← whnf rty | throwError "the minor premise `{c}` takes too little"
+          let a ← if (← isProp d) && !(← isDefEq (← inferType a) d) then fitProof a d rules else pure a
+          rhs := mkApp rhs a
+          rty := body.instantiate1 a
         let stmt ← mkForallFVars (uniformPs ++ motives ++ minors ++ promoted ++ fields) (← mkEq lhs rhs)
         expectRule r (ruleName (recOf t) c) stmt
   -- each member's `casesOn`: one motive, as the recursor names it, no hypotheses
