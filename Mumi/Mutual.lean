@@ -251,7 +251,13 @@ meta def addPublishedRules (members : Array Name) (mem : Name) (ctors : Array Na
           -- `c` at the parameters and the fields, and the indices its type gives
           let cinfo ← getConstInfo c
           let np := cinfo.type.getForallArity - fields.size
-          let capp := mkAppN (mkConst c (cinfo.levelParams.map mkLevelParam)) (xs.extract 0 np ++ fields)
+          -- at the parameters the major's type gives: a nested occurrence's (`List A`) are not the block's
+          let mty ← whnfR (← inferType xs[ma]!)
+          let cps := if mty.getAppNumArgs ≥ np then mty.getAppArgs.extract 0 np else xs.extract 0 np
+          let clvls ← match mty.getAppFn with
+            | .const _ ls => if ls.length == cinfo.levelParams.length then pure ls else pure (cinfo.levelParams.map mkLevelParam)
+            | _ => pure (cinfo.levelParams.map mkLevelParam)
+          let capp := mkAppN (mkConst c clvls) (cps ++ fields)
           let cty ← whnfR (← inferType capp)
           let idx := cty.getAppArgs.extract np cty.getAppNumArgs
           let ni := idx.size
@@ -265,7 +271,8 @@ meta def addPublishedRules (members : Array Name) (mem : Name) (ctors : Array Na
           let byRfl ← mkLambdaFVars (keep ++ fields) (← mkEqRefl lhs)
           let env ← getEnv
           try addDecl (.thmDecl { name, levelParams := ei.levelParams, type, value := byRfl })
-          catch _ =>
+          catch ex =>
+            trace[Mumi] "`{name}` not by `rfl`: {ex.toMessageData}"
             setEnv env
             let v ← mkLambdaFVars (keep ++ fields) (← ruleThroughUnfolding lhs rhs short)
             addDecl (.thmDecl { name, levelParams := ei.levelParams, type, value := v })
@@ -308,6 +315,26 @@ meta def publishIRInjs (elems : Array Syntax) : CommandElabM Unit := do
         if (← getConstInfo c).isCtor then continue
         discard <| MultiuniverseInductive.attempt? `Mumi m!"no injectivity for `{c}`" <|
           addInjViaCases np mem c ctors
+  -- the recursions over the nested occurrences (`A.rec_2 … (x :: xs)`), at the original
+  -- inductive's constructors, as the members' are; where they are data
+  unless data.isEmpty do
+    let written := elems.filter (·[1].isOfKind ``Lean.Parser.Command.«inductive») |>.map (ns ++ ·[1][1][0].getId)
+    let env ← getEnv
+    if let some m0 := written.find? fun m => env.contains (Name.mkStr m s!"rec_1") then
+      liftTermElabM do
+        let mut k := 1
+        while (← getEnv).contains (Name.mkStr m0 s!"rec_{k}") do
+          let elim := Name.mkStr m0 s!"rec_{k}"
+          discard <| MultiuniverseInductive.attempt? `Mumi m!"no rules for `{elim}`" do
+            let ei ← getConstInfo elim
+            Meta.forallTelescope ei.type fun xs _ => do
+              let some maj := xs.back? | return
+              let mty ← Meta.inferType maj
+              if ← Meta.isProp mty then return
+              let .const I _ := mty.getAppFn | return
+              let some (.inductInfo ii) := (← getEnv).find? I | return
+              addPublishedRules written I ii.ctors.toArray elim
+          k := k + 1
   liftTermElabM <| addFactsOverRec params data
   -- structural recursion over the carriers that are structures with no indices, declared together,
   -- by their recursors with every other motive trivial; of a block with a nesting, by the ones over
